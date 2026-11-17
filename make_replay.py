@@ -1,0 +1,306 @@
+"""Turns a recording journal (see journal.py) into .acreplay files Assetto Corsa opens.
+
+    python make_replay.py <journal folder> --out <folder> --cars <assettocorsa/content/cars>
+                          [--from <s>] [--to <s>] [--split-minutes 60] [--overlap-s 30]
+                          [--interval-ms 60] [--name <prefix>]
+
+--from / --to   seconds from the journal's start_unix (negative allowed), or unix times. Default: everything.
+--split-minutes one file per that many minutes (0 = a single file). A 37-car hour at 60 ms is about 640 MB.
+--cars          car folders with data.acd (the server's own content/cars works; several folders may be
+                given, separated by the system's path separator, and the first that has a car wins): wheel positions, tyre
+                radius and wing count come from there. Without it every car gets generic wheels.
+
+If the journal folder holds detail.bin (uploads of client/rac_replay_detail.lua, see detail.py), the cars
+that sent it get their real wheel positions, steering, analog pedals, tyre load and slip (scrub sound,
+dust), damage and tyre dirt.
+"""
+import argparse
+import os
+import sys
+import time
+
+import numpy as np
+
+import acreplay as ar
+from cardata import car_geometry
+from detail import load_detail
+from journal import STATUS_BRAKE_LIGHTS, read_journal
+
+
+def retime(t, client_ts, block_s=10.0):
+    """Receive times jitter by the network delay; the sender's own timestamps do not. Where the feed
+    carries them, place each sample at sender time + the smallest delay seen around it (the least
+    delayed packets define the clock offset, and following it in blocks tracks clock drift)."""
+    if len(t) < 3 or not client_ts.any():
+        return t
+    c = np.unwrap(client_ts.astype('f8') * (2 * np.pi / 2 ** 32)) * (2 ** 32 / (2 * np.pi)) / 1000.0
+    out = t.copy()
+    # a new driver (or a reconnect) means another clock: handle stretches separately
+    cuts = np.nonzero((np.diff(t) > 5.0) | (np.abs(np.diff(c) - np.diff(t)) > 5.0))[0] + 1
+    for a, b in zip(np.concatenate([[0], cuts]), np.concatenate([cuts, [len(t)]])):
+        if b - a < 3:
+            continue
+        d = t[a:b] - c[a:b]
+        block = np.floor((t[a:b] - t[a]) / block_s).astype(int)
+        ids = np.unique(block)
+        mins = np.array([d[block == k].min() for k in ids])
+        centres = t[a] + (ids + 0.5) * block_s
+        out[a:b] = c[a:b] + np.interp(t[a:b], centres, mins)
+    return out
+
+
+def decode_steering(steer_byte, wheel_byte, ini_ratio):
+    """Raw bytes of a car update -> (steering wheel degrees, front wheel angle in radians or None).
+
+    Measured against a driver's own replay (2026-11-16): the steering byte is whole degrees of steering
+    wheel around 127 and stops at +-127 degrees; the wheel-angle byte is half degrees of front wheel
+    around 127 and does not run out. Past +-127 degrees the steering wheel is therefore taken from the
+    front wheels times the car's steering ratio, and that ratio from the samples where both are known.
+    A wheel-angle byte of 0 means the feed did not carry it.
+    """
+    steer = steer_byte.astype('f8') - 127.0
+    if not wheel_byte.any():
+        return steer, None
+    wheel_deg = (wheel_byte.astype('f8') - 127.0) / 2.0
+    both = (np.abs(steer) >= 30) & (np.abs(steer) <= 120) & (np.abs(wheel_deg) >= 1.5)
+    ratio = float(np.median(steer[both] / wheel_deg[both])) if both.sum() >= 30 else 0.0
+    if not 5.0 <= ratio <= 40.0:
+        ratio = ini_ratio or 16.0
+    clipped = np.abs(steer) >= 126.5
+    beyond = np.sign(steer) * np.maximum(np.abs(wheel_deg) * ratio, 127.0)
+    return np.where(clipped, beyond, steer), np.radians(wheel_deg)
+
+
+def prepare_detail(d, t, pos, vel, log=print, label=''):
+    """Own-car detail as uploaded (detail.load_detail) -> what acreplay.Car takes, or None.
+
+    t, pos, vel: the server's own samples of that car (re-timed). The detail carries the game's session
+    clock, not wall time. Each upload also carries where the car was at its last sample, so the clock is
+    tied to the server's by finding that spot in the server's samples shortly before the upload arrived.
+    """
+    if len(d['t_ms']) < 2 or len(t) < 2:
+        return None
+    speed = np.linalg.norm(vel, axis=1)
+    offsets = np.full(len(d['anchor_t_ms']), np.nan)
+    for k, (t_ms, p, received) in enumerate(zip(d['anchor_t_ms'], d['anchor_pos'], d['anchor_received'])):
+        a, b = np.searchsorted(t, [received - 20.0, received + 2.0])
+        if b - a < 2:
+            continue
+        dist = np.linalg.norm(pos[a:b] - p, axis=1)
+        i = a + int(np.argmin(dist))
+        if dist[i - a] > 3.0 or speed[i] < 3.0:
+            continue                                   # parked, or not found: this upload cannot tell
+        along = float(np.dot(p - pos[i], vel[i])) / speed[i] ** 2
+        offsets[k] = t[i] + along - t_ms / 1000.0
+    known = np.isfinite(offsets)
+    out_t = np.empty(len(d['t_ms']))
+    # The game's session clock starts from a new base every time the driver joins, so each stint (a run of
+    # uploads without a long silence, within one session) gets its own tie.
+    received, session_of = d['anchor_received'], d['anchor_session']
+    stint = np.concatenate([[0], np.cumsum((np.diff(received) > 15.0) | (np.diff(session_of) != 0))])
+    sample_stint = stint[np.clip(np.searchsorted(received, d['received'], side='left'), 0, len(stint) - 1)]
+    residual = []
+    for k in np.unique(stint):
+        rows = sample_stint == k
+        ups = known & (stint == k)
+        if ups.sum() >= 3:
+            # the two clocks may drift apart over hours: follow the offset with a running median
+            at, off = d['anchor_t_ms'][ups], offsets[ups]
+            order = np.argsort(at)
+            at, off = at[order], off[order]
+            half = 7
+            smooth = np.array([np.median(off[max(0, i - half):i + half + 1]) for i in range(len(off))])
+            residual.extend(off - smooth)
+            out_t[rows] = d['t_ms'][rows] / 1000.0 + np.interp(d['t_ms'][rows], at, smooth)
+        else:
+            # never seen moving: an upload arrives shortly after its last sample was taken
+            ups = stint == k
+            guess = np.min(d['anchor_received'][ups] - d['anchor_t_ms'][ups] / 1000.0) - 0.1
+            out_t[rows] = d['t_ms'][rows] / 1000.0 + guess
+    order = np.argsort(out_t, kind='stable')
+    order = order[np.concatenate([[True], np.diff(out_t[order]) > 0])]
+
+    offset = d['offset'][order].copy()
+    hub = d['hub'][order].copy()
+    if np.median(offset[:, 0, 0]) < 0:                 # the game's side axis points right: make x the car's left
+        offset[..., 0] *= -1
+        hub[..., 0] *= -1
+        hub[..., 2] *= -1
+    # hub: (forward . side, forward . up, up . side) -> rotation matrix with columns left, up, forward
+    lx, ly, ux = hub[..., 0], hub[..., 1], hub[..., 2]
+    lz = np.sqrt(np.clip(1.0 - lx ** 2 - ly ** 2, 1e-6, 1.0))
+    qa = 1.0 + ly ** 2 / lz ** 2
+    qb = 2.0 * ux * lx * ly / lz ** 2
+    qc = ux ** 2 * (1.0 + lx ** 2 / lz ** 2) - 1.0
+    uy = (-qb + np.sqrt(np.clip(qb ** 2 - 4.0 * qa * qc, 0.0, None))) / (2.0 * qa)
+    uz = -(ux * lx + uy * ly) / lz
+    look = np.stack([lx, ly, lz], axis=-1)
+    up = np.stack([ux, uy, uz], axis=-1)
+    left = np.cross(up, look)
+    flags = d['flags'][order]
+    # Bodywork noise: the game's own replays keep a value that follows how fast the suspension moves.
+    # Fitted on a game replay (Lotus 3-Eleven, Brands Hatch): 4.5 x the fastest wheel's vertical speed
+    # in m/s, smoothed over about 65 ms (correlation 0.76 with the game's value).
+    ts = out_t[order]
+    step = np.maximum(np.diff(ts), 1e-3)
+    rate = np.abs(np.diff(offset[..., 1], axis=0)).max(axis=1) / step
+    rate[step > 0.5] = 0.0                              # across a gap, or a parked car sampled every 2 s
+    noise = np.zeros(len(ts))
+    level = 0.0
+    for k in range(len(rate)):
+        level += (1.0 - np.exp(-step[k] / 0.065)) * (rate[k] - level)
+        noise[k + 1] = level
+    noise *= 4.5
+    if known.any():
+        log('  %sdetail: %d samples in %d stint(s), clock tied to the server by %d of %d uploads (spread %.0f ms)' % (
+            label, len(order), len(np.unique(stint)), known.sum(), len(known),
+            1000.0 * np.std(residual) if residual else float('nan')))
+    else:
+        log('  %sdetail: %d samples, car never seen moving: timing is approximate' % (label, len(order)))
+    return dict(t=out_t[order], offset=offset, hub=np.stack([left, up, look], axis=-1), wav=d['wav'][order],
+                steer=d['steer'][order], gas=d['pedals'][order][:, 0], brake=d['pedals'][order][:, 1],
+                has_pedals=d['has_pedals'][order].astype('f8'), dirt=d['dirt'][order], damage=d['damage'][order],
+                fuel=d['fuel'][order] * 255.0, body_dirt=d['body_dirt'][order],
+                lights=(flags & 1).astype('f8'), horn=((flags >> 1) & 1).astype('f8'),
+                body_noise=noise, has_slip=d['has_slip'][order].astype('f8'), load=d['load'][order],
+                nd_slip=d['nd_slip'][order], slip_ratio=d['slip_ratio'][order])
+
+
+def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=None):
+    cars = []
+    margin = 10.0
+    in_window = (samples['t'] >= t_from - margin) & (samples['t'] <= t_to + margin)
+    for entry in meta['cars']:
+        cid = entry['id']
+        geo = None
+        for folder in (cars_dir or '').split(os.pathsep):         # several folders: the first that has the car
+            geo = car_geometry(folder, entry['model']) if folder else None
+            if geo is not None:
+                break
+        s = samples[in_window & (samples['car'] == cid)]
+        mine = [e for e in events if e.get('car') == cid]
+
+        # who drove, and when nobody did
+        absent, spans, name_time = [], [], {}
+        info = {}
+        connected_from, driver = None, ''
+        had_connection_events = any(e['type'] in ('connect', 'disconnect') for e in mine)
+        last_gone = -np.inf
+        for e in mine:
+            if e['type'] == 'connect':
+                if connected_from is None:
+                    absent.append((last_gone, e['t']))
+                else:
+                    spans.append((connected_from, e['t'], driver))
+                connected_from, driver = e['t'], e.get('driver', '')
+                info[driver] = e
+            elif e['type'] == 'disconnect' and connected_from is not None:
+                spans.append((connected_from, e['t'], driver))
+                connected_from, last_gone = None, e['t']
+        if connected_from is not None:
+            spans.append((connected_from, np.inf, driver))
+        elif had_connection_events:
+            absent.append((last_gone, np.inf))
+        for a, b, name in spans:
+            name_time[name] = name_time.get(name, 0.0) + max(0.0, min(b, t_to) - max(a, t_from))
+        # the replay has room for one name per car: whoever drove most of this stretch
+        name = max(name_time, key=name_time.get) if name_time and max(name_time.values()) > 0 else \
+            (spans[-1][2] if spans else '')
+        who = info.get(name, {})
+
+        car_samples, car_detail = None, None
+        if len(s):
+            t = retime(np.array(s['t']), np.array(s['client_ts']))
+            if meta.get('steer_unit') == 'deg':
+                steer, wheel_angle = s['steer_deg'].astype('f8'), None
+            else:
+                steer, wheel_angle = decode_steering(s['steer'], s['wheel_angle'], (geo or {}).get('steer_ratio'))
+            car_samples = dict(t=t, pos=s['pos'], rot=s['rot'], vel=s['vel'], rpm=s['rpm'], gear=s['gear'],
+                               steer=steer, gas=s['gas'], wheel_angle=wheel_angle,
+                               brake=np.where(s['status'] & STATUS_BRAKE_LIGHTS, 255, 0),
+                               slip=(s['status'][:, None] >> np.arange(4)) & 1)
+            if detail and cid in detail:
+                order = np.argsort(t, kind='stable')
+                car_detail = prepare_detail(detail[cid], t[order], s['pos'][order].astype('f8'),
+                                            s['vel'][order].astype('f8'), log, 'car %d ' % cid)
+        laps = [(e['t'], e['lap_ms'], e.get('cuts', 0)) for e in mine if e['type'] == 'lap' and e.get('lap_ms', 0) > 0]
+        cars.append(ar.Car(entry['model'], entry.get('skin', ''), name, who.get('nation', entry.get('nation', '')),
+                           who.get('team', entry.get('team', '')), samples=car_samples, laps=laps,
+                           absent=[(a, b) for a, b in absent if b > t_from - margin and a < t_to + margin],
+                           geometry=geo, detail=car_detail))
+        if cars_dir and geo is None:
+            log('  no car data for %s: generic wheels' % entry['model'])
+    return cars
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('journal')
+    p.add_argument('--out', default='.')
+    p.add_argument('--cars')
+    p.add_argument('--from', dest='t_from', type=float)
+    p.add_argument('--to', dest='t_to', type=float)
+    p.add_argument('--split-minutes', type=float, default=60.0)
+    p.add_argument('--overlap-s', type=float, default=30.0)
+    p.add_argument('--interval-ms', type=float, default=60.0)
+    p.add_argument('--name')
+    p.add_argument('--detail', help="own-car detail file (default: detail.bin in the journal folder, if any)")
+    args = p.parse_args(argv)
+
+    meta, events, samples = read_journal(args.journal)
+    if not len(samples):
+        sys.exit('the journal has no samples')
+    detail = load_detail(args.detail or os.path.join(args.journal, 'detail.bin'))
+    start = meta.get('start_unix') or float(samples['t'][0])
+    first, last = float(samples['t'].min()), float(samples['t'].max())
+
+    def absolute(v, default):
+        if v is None:
+            return default
+        return v if v > 1e8 else start + v
+
+    t_from, t_to = absolute(args.t_from, first), absolute(args.t_to, last)
+    if t_to <= t_from:
+        sys.exit('nothing to write: --to is not after --from')
+    step = args.split_minutes * 60.0 if args.split_minutes > 0 else t_to - t_from
+    prefix = args.name or '%s_%s' % (meta.get('session', 'SESSION'), meta['track'])
+    os.makedirs(args.out, exist_ok=True)
+    dt = args.interval_ms / 1000.0
+    a = t_from
+    while a < t_to - 1.0:
+        b = min(a + step + args.overlap_s, t_to)
+        if t_to - b < 60.0:                      # no tiny last part
+            b = t_to
+        cars = build_cars(meta, events, samples, args.cars, a, b, detail=detail)
+        # Only cars that were driven in this stretch, the earliest first: the game opens a replay on its
+        # first car, and an entry-list slot nobody used would leave it looking at an empty car.
+        def first_seen(car):
+            t = car.s['t'] if car.s is not None else np.empty(0)
+            t = t[(t >= a) & (t <= b)]
+            return float(t[0]) if len(t) else None
+        seen = [(first_seen(c), k, c) for k, c in enumerate(cars)]
+        cars = [c for t, k, c in sorted((t, k, c) for t, k, c in seen if t is not None)] or cars[:1]
+        frames = int((b - a) / dt) + 1
+        sun = meta.get('sun_angle')
+        if sun is None:
+            sun_angle = 0.0
+        else:
+            rate = 16.0 / 3600.0 * float(meta.get('time_mult', 1.0))
+            sun_angle = tuple(float(np.clip(sun + (x - start) * rate, -80, 80)) for x in (a, b))
+        stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime(a))
+        path = os.path.join(args.out, '%s_%s.acreplay' % (prefix, stamp))
+        summary = ar.write_replay(path, meta['track'], meta.get('layout', ''), cars, a, frames, args.interval_ms,
+                                  meta.get('weather', ''), sun_angle, is_race=meta.get('is_race', True),
+                                  session=meta.get('session'))
+        shown = sum(1 for c in summary['cars'] if c['frames_present'])
+        detailed = sum(1 for c in summary['cars'] if c['frames_detailed'])
+        print('%s: %s to %s UTC, %d frames, %d of %d cars seen, %d with own-car detail, %.0f MB' % (
+            path, time.strftime('%H:%M:%S', time.gmtime(a)), time.strftime('%H:%M:%S', time.gmtime(b)),
+            frames, shown, len(cars), detailed, summary['size'] / 1e6))
+        if b >= t_to:
+            break
+        a += step
+
+
+if __name__ == '__main__':
+    main()

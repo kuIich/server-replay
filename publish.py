@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Turns a finished (or still growing) journal into zipped .acreplay files under the web root.
+
+    publish.py <journal folder> <label> [--from <s>] [--to <s>]     convert, zip, publish, rebuild the index
+    publish.py --prune                                             retention + rebuild the index
+    publish.py --index                                             rebuild the index only
+
+--from / --to as in make_replay.py (seconds from the session start, or unix times): a clip, published
+next to the full session without replacing it.
+"""
+import argparse
+import fcntl
+import html
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from journal import RECORD  # noqa: E402
+
+STATE = '/var/lib/server-replay'
+WEB = os.environ.get('RAC_REPLAY_WEB', '/var/www/html/media/replays')
+JOURNALS = os.environ.get('RAC_REPLAY_JOURNALS', STATE + '/journals')
+WORK = STATE + '/work'
+# replay-only car data first (never read by the race servers, so it cannot switch on checksums), then the servers own content
+CARS = os.environ.get('RAC_REPLAY_CARS', STATE + '/cars:/root/DockerAC/assetto/content/cars')
+KEEP_JOURNAL_DAYS = 14
+MAX_PUBLISHED_BYTES = 20 * 1024 ** 3
+
+
+def drivers_of(journal):
+    names = []
+    try:
+        with open(os.path.join(journal, 'events.jsonl'), encoding='utf8') as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get('type') == 'connect' and e.get('driver') and e['driver'] not in names:
+                    names.append(e['driver'])
+    except OSError:
+        pass
+    return names
+
+
+def publish(journal, label, t_from, t_to):
+    journal = os.path.abspath(journal)
+    with open(os.path.join(journal, 'session.json'), encoding='utf8') as f:
+        meta = json.load(f)
+    name = os.path.basename(journal)
+    out = os.path.join(WEB, label, name)
+    os.makedirs(out, exist_ok=True)
+    os.makedirs(WORK, exist_ok=True)
+    work = tempfile.mkdtemp(dir=WORK)
+    clip = t_from is not None or t_to is not None
+    try:
+        cmd = ['nice', sys.executable, os.path.join(HERE, 'make_replay.py'), journal, '--out', work, '--cars', CARS,
+               '--name', '%s_%s_%s%s' % (label, meta.get('session', 'SESSION'), meta['track'], '_clip' if clip else '')]
+        if t_from is not None:
+            cmd += ['--from', str(t_from)]
+        if t_to is not None:
+            cmd += ['--to', str(t_to)]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        print(r.stdout, end='')
+        if r.returncode:
+            sys.exit('make_replay failed: %s' % (r.stderr.strip() or r.stdout.strip()))
+        if not clip:                # a re-run replaces the earlier full-session files
+            for f in os.listdir(out):
+                if f.endswith('.acreplay.zip') and '_clip_' not in f:
+                    os.remove(os.path.join(out, f))
+        for f in sorted(os.listdir(work)):
+            if not f.endswith('.acreplay'):
+                continue
+            tmp = os.path.join(out, f + '.zip.tmp')
+            with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                z.write(os.path.join(work, f), f)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, os.path.join(out, f + '.zip'))
+            os.remove(os.path.join(work, f))
+            print('published %s (%.1f MB)' % (os.path.join(out, f + '.zip'),
+                                              os.path.getsize(os.path.join(out, f + '.zip')) / 1e6))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    n = os.path.getsize(os.path.join(journal, 'samples.bin')) // RECORD.size
+    info = dict(label=label, server=meta.get('server', ''), track=meta['track'], layout=meta.get('layout', ''),
+                session=meta.get('session', ''), start_unix=meta.get('start_unix'), drivers=drivers_of(journal),
+                samples=n, published_unix=time.time())
+    with open(os.path.join(out, 'info.json'), 'w', encoding='utf8') as f:
+        json.dump(info, f, indent=1)
+    os.chmod(out, 0o755)
+
+
+def sessions():
+    found = []
+    if not os.path.isdir(WEB):
+        return found
+    for label in sorted(os.listdir(WEB)):
+        d = os.path.join(WEB, label)
+        if not os.path.isdir(d):
+            continue
+        for name in os.listdir(d):
+            p = os.path.join(d, name)
+            try:
+                with open(os.path.join(p, 'info.json'), encoding='utf8') as f:
+                    info = json.load(f)
+            except (OSError, ValueError):
+                continue
+            files = sorted(x for x in os.listdir(p) if x.endswith('.zip'))
+            size = sum(os.path.getsize(os.path.join(p, x)) for x in files)
+            found.append(dict(info, path=p, rel='%s/%s' % (label, name), files=files, size=size))
+    found.sort(key=lambda s: s.get('start_unix') or 0, reverse=True)
+    return found
+
+
+def build_index():
+    os.makedirs(WEB, exist_ok=True)
+    rows = []
+    for s in sessions():
+        if not s['files']:
+            continue
+        links = '<br>'.join('<a href="%s/%s">%s</a> (%.0f MB)' % (
+            html.escape(s['rel']), html.escape(x), html.escape(x),
+            os.path.getsize(os.path.join(s['path'], x)) / 1e6) for x in s['files'])
+        when = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(s.get('start_unix') or 0))
+        track = s['track'] + (' / ' + s['layout'] if s.get('layout') else '')
+        rows.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
+            when, html.escape(s.get('label', '')), html.escape(s.get('session', '')), html.escape(track),
+            html.escape(', '.join(s.get('drivers', []))), links))
+    page = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Server replays</title>
+<style>body{font:15px/1.45 system-ui,sans-serif;margin:2rem;background:#16181c;color:#e6e6e6}
+a{color:#7fb4ff}table{border-collapse:collapse;width:100%%}td,th{padding:.45rem .6rem;border-bottom:1px solid #333;
+text-align:left;vertical-align:top}th{color:#aaa;font-weight:600}p{color:#aaa;max-width:60rem}</style></head><body>
+<h1>Server replays</h1>
+<p>Recorded by the server. Unzip a file into <code>Documents\\Assetto Corsa\\replay</code> and open it from
+Content Manager or the game. Long sessions are split into one file per hour with a 30 s overlap. Every car shows
+what the server receives: position, rotation, speed, gear, rpm, steering, throttle and brake lights. Drivers
+whose game sent replay detail (the "Replay detail" entry in the chat app's extras menu) also get their real
+suspension and wheels, pedals, tyre slip and dust, damage and dirt.</p>
+<table><tr><th>Start</th><th>Server</th><th>Session</th><th>Track</th><th>Drivers</th><th>Files</th></tr>
+%s
+</table>%s</body></html>
+""" % ('\n'.join(rows), '' if rows else '<p>No replays yet.</p>')
+    tmp = os.path.join(WEB, 'index.html.tmp')
+    with open(tmp, 'w', encoding='utf8') as f:
+        f.write(page)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, os.path.join(WEB, 'index.html'))
+
+
+def prune():
+    cutoff = time.time() - KEEP_JOURNAL_DAYS * 86400
+    if os.path.isdir(JOURNALS):
+        for label in os.listdir(JOURNALS):
+            for name in os.listdir(os.path.join(JOURNALS, label)):
+                p = os.path.join(JOURNALS, label, name)
+                newest = max([os.path.getmtime(os.path.join(p, x)) for x in os.listdir(p)] or [os.path.getmtime(p)])
+                if newest < cutoff:
+                    shutil.rmtree(p, ignore_errors=True)
+                    print('removed old journal %s' % p)
+    all_s = sessions()
+    total = sum(s['size'] for s in all_s)
+    for s in reversed(all_s):       # oldest first
+        if total <= MAX_PUBLISHED_BYTES:
+            break
+        shutil.rmtree(s['path'], ignore_errors=True)
+        total -= s['size']
+        print('removed old replay %s (%.0f MB)' % (s['path'], s['size'] / 1e6))
+    st = os.statvfs(STATE)
+    used = 100.0 * (1 - st.f_bavail / st.f_blocks)
+    if used >= 80:
+        print('WARNING: disk %.0f%% full' % used)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('journal', nargs='?')
+    p.add_argument('label', nargs='?')
+    p.add_argument('--from', dest='t_from', type=float)
+    p.add_argument('--to', dest='t_to', type=float)
+    p.add_argument('--prune', action='store_true')
+    p.add_argument('--index', action='store_true')
+    args = p.parse_args()
+    os.makedirs(STATE, exist_ok=True)
+    with open(os.path.join(STATE, 'publish.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)        # one conversion at a time
+        if args.prune:
+            prune()
+        elif not args.index:
+            if not (args.journal and args.label):
+                p.error('journal folder and label are required')
+            publish(args.journal, args.label, args.t_from, args.t_to)
+        build_index()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,16 @@
+[Unit]
+Description=Assetto Corsa server replay recorder (%i)
+After=docker.service network-online.target
+
+[Service]
+EnvironmentFile=/etc/server-replay/%i.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/server-replay/recorder.py --server-dir ${SERVER_DIR} --label %i --publish /usr/local/sbin/rac-replay-publish $RECORDER_OPTS
+# publishing is started detached by the recorder and must survive a recorder restart
+KillMode=process
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+# converter, publisher, tools and tests
+numpy
+# recorder.py only (on the server: Ubuntu's python3-websockets)
+websockets
+# tests of the CSP script only (LuaJIT inside Python)
+lupa

@@ -1,0 +1,6 @@
+[Unit]
+Description=Assetto Corsa server replay retention
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rac-replay-publish --prune

@@ -1,0 +1,4 @@
+# Everything here runs on Linux (or in CSP, which does not care): keep Unix line endings in the
+# working copy too, whatever core.autocrlf says, so deploy/push.sh never ships CRLF shell scripts.
+* text=auto eol=lf
+*.png binary

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# replays, recordings and packed copies never belong in the repository
+*.acreplay
+*.acreplay.part
+*.zip
+*.pcap
+detail.bin
+samples.bin
+journals/
