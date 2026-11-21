@@ -39,7 +39,7 @@ the game and Content Manager open, at `https://www.retroauto.club/media/replays/
 | `client/rac_replay_detail.lua` | The CSP online script the race server hands to drivers' games. |
 | `client/RacDetailTest/` | Offline CSP app that runs the same script and saves its uploads to a file (testing only). |
 | `tools/` | Calibration and test helpers; each file says what it does. `perf-log.sh` logs recorder load once a minute. |
-| `tests/` | `test_replay.py` (writer), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app). |
+| `tests/` | `test_replay.py` (writer), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts). |
 | `deploy/` | `push.sh`, and copies of the server's systemd units, env file, Apache config and wrapper, at their server paths. |
 | `docs/history/` | The hand-off notes written while this was built (findings, dead ends, calibration results). |
 
@@ -50,6 +50,7 @@ python -m venv venv && venv/Scripts/pip install -r requirements.txt
 venv/Scripts/python tests/test_replay.py
 venv/Scripts/python tests/test_client.py
 venv/Scripts/python tests/test_test_app.py     # needs this folder to sit in the AC folder as server-replay/
+venv/Scripts/python tests/test_recorder.py
 ```
 
 A full check of a change to the converter: run `make_replay.py` on a few journals before and after and
@@ -109,3 +110,7 @@ Republishing finished sessions with new converter code:
   clock per stint (`make_replay.prepare_detail`).
 * The "Practice" under a driver's name when switching cars in a race replay is the game's own: its own
   race recordings show it too.
+* Many drivers' uploads come from another address than their game (IPv6 through Cloudflare). The recorder
+  matches the first such upload by position and then remembers the address until the car disconnects;
+  matching every upload by position rejected some while racing (21 Nov 2026), and the script then
+  pauses for a minute.

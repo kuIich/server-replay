@@ -156,7 +156,11 @@ class Recorder:
         self.refresh_due = None     # pending fresh-state fetch
         self.detail_ok = self.detail_rejected = 0
         self.car_track = collections.defaultdict(lambda: collections.deque(maxlen=700))  # car -> (t, pos)
-        self.detail_paths = collections.Counter()   # how uploads were matched: 'address' / 'position'
+        self.detail_paths = collections.Counter()   # how uploads were matched: 'address' / 'position' / 'remembered'
+        # Upload address -> cars it has proven to drive: an upload often comes from another address than the
+        # game (IPv6 through Cloudflare), so the first one is matched by position and the address is then
+        # remembered until that car disconnects. Matching every upload by position failed now and then.
+        self.upload_ip = collections.defaultdict(set)
         self.pending = collections.defaultdict(lambda: collections.deque(maxlen=1800))  # addr -> unmatched updates
         self.dropped_unmatched = 0                  # updates lost this session because no car was ever matched
 
@@ -292,6 +296,8 @@ class Recorder:
 
     def disconnect(self, t, car):
         self.car_track.pop(car, None)
+        for cars in self.upload_ip.values():
+            cars.discard(car)
         for addr in [a for a, c in self.addr_car.items() if c == car]:
             del self.addr_car[addr]
         if self.journal is not None and car in self.connected:
@@ -462,6 +468,8 @@ class Recorder:
             return 400
         car = header.get('car')
         how = 'address' if any(c == car and a[0] == ip for a, c in self.addr_car.items()) else None
+        if how is None and car in self.upload_ip.get(ip, ()) and car in self.addr_car.values():
+            how = 'remembered'
         last = header.get('last_position')
         if how is None and last and car in self.addr_car.values():
             now = time.time()
@@ -469,6 +477,7 @@ class Recorder:
                     for t, p in self.car_track.get(car, ()) if now - t <= 20]
             if near and min(near) <= 2.0:
                 how = 'position'
+                self.upload_ip[ip].add(car)
         if how is None:
             self.detail_rejected += 1
             if self.detail_rejected <= 20 or self.detail_rejected % 100 == 0:
