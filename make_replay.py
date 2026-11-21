@@ -2,19 +2,22 @@
 
     python make_replay.py <journal folder> --out <folder> --cars <assettocorsa/content/cars>
                           [--from <s>] [--to <s>] [--split-minutes 60] [--overlap-s 30]
-                          [--interval-ms 60] [--name <prefix>]
+                          [--interval-ms 60] [--name <prefix>] [--info]
 
 --from / --to   seconds from the journal's start_unix (negative allowed), or unix times. Default: everything.
 --split-minutes one file per that many minutes (0 = a single file). A 37-car hour at 60 ms is about 640 MB.
 --cars          car folders with data.acd (the server's own content/cars works; several folders may be
                 given, separated by the system's path separator, and the first that has a car wins): wheel positions, tyre
                 radius and wing count come from there. Without it every car gets generic wheels.
+--info          next to each file, <file>.json: {"start_unix", "end_unix", "drivers"}, the drivers being the
+                names of the cars that appear in that file (publish.py lists files with it).
 
 If the journal folder holds detail.bin (uploads of client/rac_replay_detail.lua, see detail.py), the cars
 that sent it get their real wheel positions, steering, analog pedals, tyre load and slip (scrub sound,
 dust), damage and tyre dirt.
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -245,6 +248,7 @@ def main(argv=None):
     p.add_argument('--interval-ms', type=float, default=60.0)
     p.add_argument('--name')
     p.add_argument('--detail', help="own-car detail file (default: detail.bin in the journal folder, if any)")
+    p.add_argument('--info', action='store_true', help='write <file>.json with its time span and drivers')
     args = p.parse_args(argv)
 
     meta, events, samples = read_journal(args.journal)
@@ -294,6 +298,13 @@ def main(argv=None):
                                   session=meta.get('session'))
         shown = sum(1 for c in summary['cars'] if c['frames_present'])
         detailed = sum(1 for c in summary['cars'] if c['frames_detailed'])
+        if args.info:
+            drivers = []
+            for c in summary['cars']:
+                if c['frames_present'] and c['driver'] and c['driver'] not in drivers:
+                    drivers.append(c['driver'])
+            with open(path + '.json', 'w', encoding='utf8') as f:
+                json.dump(dict(start_unix=a, end_unix=b, drivers=drivers), f)
         print('%s: %s to %s UTC, %d frames, %d of %d cars seen, %d with own-car detail, %.0f MB' % (
             path, time.strftime('%H:%M:%S', time.gmtime(a)), time.strftime('%H:%M:%S', time.gmtime(b)),
             frames, shown, len(cars), detailed, summary['size'] / 1e6))

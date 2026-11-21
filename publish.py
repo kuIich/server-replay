@@ -9,10 +9,12 @@
 next to the full session without replacing it.
 """
 import argparse
+import calendar
 import fcntl
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -60,8 +62,17 @@ def publish(journal, label, t_from, t_to):
     os.makedirs(WORK, exist_ok=True)
     work = tempfile.mkdtemp(dir=WORK)
     clip = t_from is not None or t_to is not None
+    # per file: {"start_unix", "end_unix", "drivers"} from make_replay --info; a full re-run replaces all but clips
+    try:
+        with open(os.path.join(out, 'info.json'), encoding='utf8') as f:
+            parts = json.load(f).get('parts') or {}
+    except (OSError, ValueError):
+        parts = {}
+    if not clip:
+        parts = {k: v for k, v in parts.items() if '_clip_' in k}
     try:
         cmd = ['nice', sys.executable, os.path.join(HERE, 'make_replay.py'), journal, '--out', work, '--cars', CARS,
+               '--info',
                '--name', '%s_%s_%s%s' % (label, meta.get('session', 'SESSION'), meta['track'], '_clip' if clip else '')]
         if t_from is not None:
             cmd += ['--from', str(t_from)]
@@ -84,6 +95,11 @@ def publish(journal, label, t_from, t_to):
             os.chmod(tmp, 0o644)
             os.replace(tmp, os.path.join(out, f + '.zip'))
             os.remove(os.path.join(work, f))
+            try:
+                with open(os.path.join(work, f + '.json'), encoding='utf8') as side:
+                    parts[f + '.zip'] = json.load(side)
+            except (OSError, ValueError):
+                pass
             print('published %s (%.1f MB)' % (os.path.join(out, f + '.zip'),
                                               os.path.getsize(os.path.join(out, f + '.zip')) / 1e6))
     finally:
@@ -91,7 +107,8 @@ def publish(journal, label, t_from, t_to):
     n = os.path.getsize(os.path.join(journal, 'samples.bin')) // RECORD.size
     info = dict(label=label, server=meta.get('server', ''), track=meta['track'], layout=meta.get('layout', ''),
                 session=meta.get('session', ''), start_unix=meta.get('start_unix'), drivers=drivers_of(journal),
-                samples=n, published_unix=time.time())
+                samples=n, published_unix=time.time(),
+                parts={k: v for k, v in parts.items() if os.path.exists(os.path.join(out, k))})
     with open(os.path.join(out, 'info.json'), 'w', encoding='utf8') as f:
         json.dump(info, f, indent=1)
     os.chmod(out, 0o755)
@@ -119,20 +136,49 @@ def sessions():
     return found
 
 
+def file_start(name, session):
+    """A replay file's start: from make_replay's name stamp (_YYYYMMDD-HHMMSS, UTC), else the session's."""
+    m = re.search(r'_(\d{8}-\d{6})\.acreplay\.zip$', name)
+    if m:
+        return calendar.timegm(time.strptime(m.group(1), '%Y%m%d-%H%M%S'))
+    return session.get('start_unix') or 0
+
+
+def index_rows():
+    """One row per replay file, newest first: (start, session, file name, part label, drivers).
+    A file known to have nobody in it (an hour of an empty server) is left out."""
+    rows = []
+    for s in sessions():
+        parts = s.get('parts') or {}
+        full = sorted((x for x in s['files'] if '_clip_' not in x), key=lambda x: file_start(x, s))
+        for x in s['files']:
+            p = parts.get(x)
+            if p is not None and not p.get('drivers'):
+                continue
+            if '_clip_' in x:
+                part = 'clip'
+            elif len(full) > 1:
+                part = 'part %d of %d' % (full.index(x) + 1, len(full))
+            else:
+                part = ''
+            drivers = p['drivers'] if p is not None else s.get('drivers', [])
+            rows.append(((p or {}).get('start_unix') or file_start(x, s), s, x, part, drivers))
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return rows
+
+
 def build_index():
     os.makedirs(WEB, exist_ok=True)
     rows = []
-    for s in sessions():
-        if not s['files']:
-            continue
-        links = '<br>'.join('<a href="%s/%s">%s</a> (%.0f MB)' % (
-            html.escape(s['rel']), html.escape(x), html.escape(x),
-            os.path.getsize(os.path.join(s['path'], x)) / 1e6) for x in s['files'])
-        when = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(s.get('start_unix') or 0))
+    for start, s, x, part, drivers in index_rows():
+        link = '<a href="%s/%s">%s</a> (%.0f MB)' % (html.escape(s['rel']), html.escape(x), html.escape(x),
+                                                    os.path.getsize(os.path.join(s['path'], x)) / 1e6)
+        when = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(start))
         track = s['track'] + (' / ' + s['layout'] if s.get('layout') else '')
+        session = s.get('session', '') + (' (%s)' % part if part else '')
         rows.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
-            when, html.escape(s.get('label', '')), html.escape(s.get('session', '')), html.escape(track),
-            html.escape(', '.join(s.get('drivers', []))), links))
+            when, html.escape(s.get('label', '')), html.escape(session), html.escape(track),
+            html.escape(', '.join(drivers)), link))
     page = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Server replays</title>
 <style>body{font:15px/1.45 system-ui,sans-serif;margin:2rem;background:#16181c;color:#e6e6e6}
@@ -140,11 +186,12 @@ a{color:#7fb4ff}table{border-collapse:collapse;width:100%%}td,th{padding:.45rem 
 text-align:left;vertical-align:top}th{color:#aaa;font-weight:600}p{color:#aaa;max-width:60rem}</style></head><body>
 <h1>Server replays</h1>
 <p>Recorded by the server. Unzip a file into <code>Documents\\Assetto Corsa\\replay</code> and open it from
-Content Manager or the game. Long sessions are split into one file per hour with a 30 s overlap. Every car shows
+Content Manager or the game. Newest first. Long sessions are split into one file per hour with a 30 s overlap
+(hours when nobody drove are not listed). Every car shows
 what the server receives: position, rotation, speed, gear, rpm, steering, throttle and brake lights. Drivers
 whose game sent replay detail (the "Replay detail" entry in the chat app's extras menu) also get their real
 suspension and wheels, pedals, tyre slip and dust, damage and dirt.</p>
-<table><tr><th>Start</th><th>Server</th><th>Session</th><th>Track</th><th>Drivers</th><th>Files</th></tr>
+<table><tr><th>Start</th><th>Server</th><th>Session</th><th>Track</th><th>Drivers</th><th>File</th></tr>
 %s
 </table>%s</body></html>
 """ % ('\n'.join(rows), '' if rows else '<p>No replays yet.</p>')
