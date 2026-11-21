@@ -83,7 +83,7 @@ Republishing finished sessions with new converter code:
 
 ### Adding a server
 
-1. `/etc/server-replay/<label>.env` with its `SERVER_DIR` and a free `--detail-port`.
+1. `/etc/server-replay/<label>.env` with its `SERVER_DIR` and `--detail-port 1840N`, N being the `SERVER_0N` number (RAC1 = 18400, RAC5 = 18404).
 2. A `<Location "/replay-detail/<label>">` block in the Apache config, then `systemctl reload apache2`.
 3. `systemctl enable --now rac-replay-recorder@<label>`.
 4. In each ACSM event that should collect detail: set "Required Minimum CSP Version" (2144 or later; the club
