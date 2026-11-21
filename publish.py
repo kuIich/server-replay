@@ -145,7 +145,7 @@ def file_start(name, session):
 
 
 def index_rows():
-    """One row per replay file, newest first: (start, session, file name, part label, drivers).
+    """One row per replay file, newest first: (start, end or None, session, file name, part label, drivers).
     A file known to have nobody in it (an hour of an empty server) is left out."""
     rows = []
     for s in sessions():
@@ -162,7 +162,7 @@ def index_rows():
             else:
                 part = ''
             drivers = p['drivers'] if p is not None else s.get('drivers', [])
-            rows.append(((p or {}).get('start_unix') or file_start(x, s), s, x, part, drivers))
+            rows.append(((p or {}).get('start_unix') or file_start(x, s), (p or {}).get('end_unix'), s, x, part, drivers))
     rows.sort(key=lambda r: r[0], reverse=True)
     return rows
 
@@ -170,10 +170,11 @@ def index_rows():
 def build_index():
     os.makedirs(WEB, exist_ok=True)
     rows = []
-    for start, s, x, part, drivers in index_rows():
+    for start, end, s, x, part, drivers in index_rows():
         link = '<a href="%s/%s">%s</a> (%.0f MB)' % (html.escape(s['rel']), html.escape(x), html.escape(x),
                                                     os.path.getsize(os.path.join(s['path'], x)) / 1e6)
-        when = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(start))
+        when = time.strftime('%Y-%m-%d %H:%M', time.gmtime(start)) + \
+            (time.strftime('&ndash;%H:%M', time.gmtime(end)) if end else '') + ' UTC'
         track = s['track'] + (' / ' + s['layout'] if s.get('layout') else '')
         session = s.get('session', '') + (' (%s)' % part if part else '')
         rows.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
@@ -191,7 +192,7 @@ Content Manager or the game. Newest first. Long sessions are split into one file
 what the server receives: position, rotation, speed, gear, rpm, steering, throttle and brake lights. Drivers
 whose game sent replay detail (the "Replay detail" entry in the chat app's extras menu) also get their real
 suspension and wheels, pedals, tyre slip and dust, damage and dirt.</p>
-<table><tr><th>Start</th><th>Server</th><th>Session</th><th>Track</th><th>Drivers</th><th>File</th></tr>
+<table><tr><th>Time</th><th>Server</th><th>Session</th><th>Track</th><th>Drivers</th><th>File</th></tr>
 %s
 </table>%s</body></html>
 """ % ('\n'.join(rows), '' if rows else '<p>No replays yet.</p>')

@@ -53,28 +53,28 @@ def main():
     # a practice from 16 Nov whose files are from 21 Nov; the 12:00 hour had nobody in it
     session('RAC1', '20261116-1424_PRACTICE', 'PRACTICE', '2026-11-16 14:24',
             [('2026-11-21 10:00', 10), ('2026-11-21 11:00', 10), ('2026-11-21 12:00', 10)], ['A', 'B', 'C'],
-            parts={0: dict(start_unix=utc('2026-11-21 10:00'), drivers=['A']),
-                   1: dict(start_unix=utc('2026-11-21 11:00'), drivers=['B', 'C']),
-                   2: dict(start_unix=utc('2026-11-21 12:00'), drivers=[])})
+            parts={0: dict(start_unix=utc('2026-11-21 10:00'), end_unix=utc('2026-11-21 11:00') + 30, drivers=['A']),
+                   1: dict(start_unix=utc('2026-11-21 11:00'), end_unix=utc('2026-11-21 12:00') + 30, drivers=['B', 'C']),
+                   2: dict(start_unix=utc('2026-11-21 12:00'), end_unix=utc('2026-11-21 13:00'), drivers=[])})
     session('RAC1', '20261121-1800_QUALIFY', 'QUALIFY', '2026-11-21 18:00',
             [('2026-11-21 18:00', 10), ('2026-11-21 19:00', 10), ('clip 2026-11-21 18:30', 10)], ['A', 'B'],
-            parts={0: dict(start_unix=utc('2026-11-21 18:00'), drivers=['A', 'B']),
-                   1: dict(start_unix=utc('2026-11-21 19:00'), drivers=['B'])})
+            parts={0: dict(start_unix=utc('2026-11-21 18:00'), end_unix=utc('2026-11-21 19:00') + 30, drivers=['A', 'B']),
+                   1: dict(start_unix=utc('2026-11-21 19:00'), end_unix=utc('2026-11-21 19:03'), drivers=['B'])})
     session('RAC1', '20261121-1934_RACE', 'RACE', '2026-11-21 19:34', [('2026-11-21 19:33', 10)], ['A', 'B'],
-            parts={0: dict(start_unix=utc('2026-11-21 19:33'), drivers=['A', 'B'])})
+            parts={0: dict(start_unix=utc('2026-11-21 19:33'), end_unix=utc('2026-11-21 20:03') + 21, drivers=['A', 'B'])})
 
     publish.build_index()
     page = open(os.path.join(WEB, 'index.html'), encoding='utf8').read()
     rows = re.findall(r'<tr><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td><td>.*?</td><td>(.*?)</td><td>', page)
     got = [(when, server, sess, drivers) for when, server, sess, drivers in rows]
     want = [
-        ('2026-11-21 19:33 UTC', 'RAC1', 'RACE', 'A, B'),
-        ('2026-11-21 19:00 UTC', 'RAC1', 'QUALIFY (part 2 of 2)', 'B'),
-        ('2026-11-21 18:30 UTC', 'RAC1', 'QUALIFY (clip)', 'A, B'),
-        ('2026-11-21 18:00 UTC', 'RAC1', 'QUALIFY (part 1 of 2)', 'A, B'),
-        ('2026-11-21 11:00 UTC', 'RAC1', 'PRACTICE (part 2 of 3)', 'B, C'),
-        ('2026-11-21 10:00 UTC', 'RAC1', 'PRACTICE (part 1 of 3)', 'A'),
-        ('2026-11-16 14:00 UTC', 'RAC5', 'RACE', 'Old'),
+        ('2026-11-21 19:33&ndash;20:03 UTC', 'RAC1', 'RACE', 'A, B'),
+        ('2026-11-21 19:00&ndash;19:03 UTC', 'RAC1', 'QUALIFY (part 2 of 2)', 'B'),
+        ('2026-11-21 18:30 UTC', 'RAC1', 'QUALIFY (clip)', 'A, B'),               # no file details: start only
+        ('2026-11-21 18:00&ndash;19:00 UTC', 'RAC1', 'QUALIFY (part 1 of 2)', 'A, B'),
+        ('2026-11-21 11:00&ndash;12:00 UTC', 'RAC1', 'PRACTICE (part 2 of 3)', 'B, C'),
+        ('2026-11-21 10:00&ndash;11:00 UTC', 'RAC1', 'PRACTICE (part 1 of 3)', 'A'),
+        ('2026-11-16 14:00 UTC', 'RAC5', 'RACE', 'Old'),                          # published before: start only
     ]
     for g, w in zip(got, want):
         print('  ', g, '' if g == w else '  <- expected %s' % (w,))
