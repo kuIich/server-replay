@@ -1,11 +1,13 @@
 """Turns a recording journal (see journal.py) into .acreplay files Assetto Corsa opens.
 
     python make_replay.py <journal folder> --out <folder> --cars <assettocorsa/content/cars>
-                          [--from <s>] [--to <s>] [--split-minutes 60] [--overlap-s 30]
+                          [--from <s>] [--to <s>] [--split-minutes 60] [--overlap-s 30] [--merge-tail-minutes 10]
                           [--interval-ms 60] [--name <prefix>] [--info]
 
 --from / --to   seconds from the journal's start_unix (negative allowed), or unix times. Default: everything.
 --split-minutes one file per that many minutes (0 = a single file). A 37-car hour at 60 ms is about 640 MB.
+--merge-tail-minutes  a last stretch shorter than this goes into the file before it (a qualifying of 60
+                minutes plus its final laps and results screen stays one file).
 --cars          car folders with data.acd (the server's own content/cars works; several folders may be
                 given, separated by the system's path separator, and the first that has a car wins): wheel positions, tyre
                 radius and wing count come from there. Without it every car gets generic wheels.
@@ -236,6 +238,24 @@ def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=
     return cars
 
 
+def stretches(t_from, t_to, step, overlap, merge_tail):
+    """(start, end) of each file: a new file every `step` seconds, each running `overlap` seconds into the
+    next. A last stretch shorter than `merge_tail` goes into the file before it instead: a 60-minute
+    qualifying runs a few minutes over (last laps, then the results screen), and that should not be a file
+    of its own."""
+    out = []
+    a = t_from
+    while a < t_to - 1.0:
+        b = min(a + step + overlap, t_to)
+        if t_to - b < merge_tail:
+            b = t_to
+        out.append((a, b))
+        if b >= t_to:
+            break
+        a += step
+    return out
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('journal')
@@ -245,6 +265,7 @@ def main(argv=None):
     p.add_argument('--to', dest='t_to', type=float)
     p.add_argument('--split-minutes', type=float, default=60.0)
     p.add_argument('--overlap-s', type=float, default=30.0)
+    p.add_argument('--merge-tail-minutes', type=float, default=10.0)
     p.add_argument('--interval-ms', type=float, default=60.0)
     p.add_argument('--name')
     p.add_argument('--detail', help="own-car detail file (default: detail.bin in the journal folder, if any)")
@@ -270,11 +291,7 @@ def main(argv=None):
     prefix = args.name or '%s_%s' % (meta.get('session', 'SESSION'), meta['track'])
     os.makedirs(args.out, exist_ok=True)
     dt = args.interval_ms / 1000.0
-    a = t_from
-    while a < t_to - 1.0:
-        b = min(a + step + args.overlap_s, t_to)
-        if t_to - b < 60.0:                      # no tiny last part
-            b = t_to
+    for a, b in stretches(t_from, t_to, step, args.overlap_s, args.merge_tail_minutes * 60.0):
         cars = build_cars(meta, events, samples, args.cars, a, b, detail=detail)
         # Only cars that were driven in this stretch, the earliest first: the game opens a replay on its
         # first car, and an entry-list slot nobody used would leave it looking at an empty car.
@@ -308,9 +325,6 @@ def main(argv=None):
         print('%s: %s to %s UTC, %d frames, %d of %d cars seen, %d with own-car detail, %.0f MB' % (
             path, time.strftime('%H:%M:%S', time.gmtime(a)), time.strftime('%H:%M:%S', time.gmtime(b)),
             frames, shown, len(cars), detailed, summary['size'] / 1e6))
-        if b >= t_to:
-            break
-        a += step
 
 
 if __name__ == '__main__':

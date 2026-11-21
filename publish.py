@@ -187,8 +187,8 @@ a{color:#7fb4ff}table{border-collapse:collapse;width:100%%}td,th{padding:.45rem 
 text-align:left;vertical-align:top}th{color:#aaa;font-weight:600}p{color:#aaa;max-width:60rem}</style></head><body>
 <h1>Server replays</h1>
 <p>Recorded by the server. Unzip a file into <code>Documents\\Assetto Corsa\\replay</code> and open it from
-Content Manager or the game. Newest first. Long sessions are split into one file per hour with a 30 s overlap
-(hours when nobody drove are not listed). Every car shows
+Content Manager or the game. Newest first. Long sessions are split into one file per hour with a 30 s overlap;
+a last stretch under 10 minutes stays with the hour before it (hours when nobody drove are not listed). Every car shows
 what the server receives: position, rotation, speed, gear, rpm, steering, throttle and brake lights. Drivers
 whose game sent replay detail (the "Replay detail" entry in the chat app's extras menu) also get their real
 suspension and wheels, pedals, tyre slip and dust, damage and dirt.</p>
