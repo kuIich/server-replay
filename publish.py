@@ -34,6 +34,16 @@ WORK = STATE + '/work'
 CARS = os.environ.get('RAC_REPLAY_CARS', STATE + '/cars:/root/DockerAC/assetto/content/cars')
 KEEP_JOURNAL_DAYS = 14
 MAX_PUBLISHED_BYTES = 20 * 1024 ** 3
+MIN_PUBLISHED_SECONDS = 120     # shorter session files are not published (their journal is kept); clips always are
+
+
+def worth_publishing(side, clip):
+    """A replay file is published unless it is a session file (not a clip) known to span under
+    MIN_PUBLISHED_SECONDS. `side` is make_replay's --info record for it, or None."""
+    if clip or not side:
+        return True
+    start, end = side.get('start_unix'), side.get('end_unix')
+    return start is None or end is None or end - start >= MIN_PUBLISHED_SECONDS
 
 
 def drivers_of(journal):
@@ -89,21 +99,30 @@ def publish(journal, label, t_from, t_to):
         for f in sorted(os.listdir(work)):
             if not f.endswith('.acreplay'):
                 continue
+            try:
+                with open(os.path.join(work, f + '.json'), encoding='utf8') as fh:
+                    side = json.load(fh)
+            except (OSError, ValueError):
+                side = None
+            if not worth_publishing(side, clip):
+                print('not published %s: %.0f s, under %d s' % (f, side['end_unix'] - side['start_unix'],
+                                                                 MIN_PUBLISHED_SECONDS))
+                continue
             tmp = os.path.join(out, f + '.zip.tmp')
             with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
                 z.write(os.path.join(work, f), f)
             os.chmod(tmp, 0o644)
             os.replace(tmp, os.path.join(out, f + '.zip'))
             os.remove(os.path.join(work, f))
-            try:
-                with open(os.path.join(work, f + '.json'), encoding='utf8') as side:
-                    parts[f + '.zip'] = json.load(side)
-            except (OSError, ValueError):
-                pass
+            if side is not None:
+                parts[f + '.zip'] = side
             print('published %s (%.1f MB)' % (os.path.join(out, f + '.zip'),
                                               os.path.getsize(os.path.join(out, f + '.zip')) / 1e6))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    if not any(x.endswith('.zip') for x in os.listdir(out)):
+        shutil.rmtree(out, ignore_errors=True)      # nothing worth listing: leave no empty session behind
+        return
     n = os.path.getsize(os.path.join(journal, 'samples.bin')) // RECORD.size
     info = dict(label=label, server=meta.get('server', ''), track=meta['track'], layout=meta.get('layout', ''),
                 session=meta.get('session', ''), start_unix=meta.get('start_unix'), drivers=drivers_of(journal),
@@ -188,7 +207,8 @@ text-align:left;vertical-align:top}th{color:#aaa;font-weight:600}p{color:#aaa;ma
 <h1>Server replays</h1>
 <p>Recorded by the server. Unzip a file into <code>Documents\\Assetto Corsa\\replay</code> and open it from
 Content Manager or the game. Newest first. Long sessions are split into one file per hour with a 30 s overlap;
-a last stretch under 10 minutes stays with the hour before it (hours when nobody drove are not listed). Every car shows
+a last stretch under 10 minutes stays with the hour before it (hours when nobody drove are not listed, nor
+sessions shorter than 2 minutes). Every car shows
 what the server receives: position, rotation, speed, gear, rpm, steering, throttle and brake lights. Drivers
 whose game sent replay detail (the "Replay detail" entry in the chat app's extras menu) also get their real
 suspension and wheels, pedals, tyre slip and dust, damage and dirt.</p>

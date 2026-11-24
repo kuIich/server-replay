@@ -81,6 +81,54 @@ def main():
     assert got == want, 'page rows differ'
     assert 'part 3 of 3' not in page, 'the empty hour is listed'
     print('PUBLISH INDEX OK: %d rows, newest first by file start, empty hour left out' % len(got))
+    short_files()
+
+
+def short_files():
+    """Session files under MIN_PUBLISHED_SECONDS are not published; clips are; a session with nothing left
+    leaves no folder behind."""
+    assert publish.MIN_PUBLISHED_SECONDS == 120
+    assert not publish.worth_publishing(dict(start_unix=0, end_unix=119.9), clip=False)
+    assert publish.worth_publishing(dict(start_unix=0, end_unix=120), clip=False)
+    assert publish.worth_publishing(dict(start_unix=0, end_unix=30), clip=True)
+    assert publish.worth_publishing(None, clip=False) and publish.worth_publishing({}, clip=False)
+
+    # publish() with a stand-in for make_replay that writes the files and their --info records
+    def fake_run(spans):
+        def run(cmd, **kw):
+            out = cmd[cmd.index('--out') + 1]
+            for k, (start, seconds) in enumerate(spans):
+                name = '%s_%d.acreplay' % (cmd[cmd.index('--name') + 1], k)
+                open(os.path.join(out, name), 'wb').write(b'replay')
+                json.dump(dict(start_unix=start, end_unix=start + seconds, drivers=['A']),
+                          open(os.path.join(out, name + '.json'), 'w'))
+            return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+        return run
+
+    publish.WORK = tempfile.mkdtemp()
+    journal = os.path.join(tempfile.mkdtemp(), '20261124-1000_track_PRACTICE')
+    os.makedirs(journal)
+    json.dump(dict(track='track', session='PRACTICE', start_unix=utc('2026-11-24 10:00')),
+              open(os.path.join(journal, 'session.json'), 'w'))
+    open(os.path.join(journal, 'samples.bin'), 'wb').close()
+    open(os.path.join(journal, 'events.jsonl'), 'w').close()
+    out = os.path.join(WEB, 'RAC9', os.path.basename(journal))
+    real_run = publish.subprocess.run
+    try:
+        publish.subprocess.run = fake_run([(utc('2026-11-24 10:00'), 60), (utc('2026-11-24 10:05'), 1800)])
+        publish.publish(journal, 'RAC9', None, None)
+        files = sorted(os.listdir(out))
+        assert files == ['RAC9_PRACTICE_track_1.acreplay.zip', 'info.json'], files
+        assert list(json.load(open(os.path.join(out, 'info.json')))['parts']) == ['RAC9_PRACTICE_track_1.acreplay.zip']
+        publish.subprocess.run = fake_run([(utc('2026-11-24 10:00'), 90)])          # a re-run with only a short file
+        publish.publish(journal, 'RAC9', None, None)
+        assert not os.path.exists(out), os.listdir(out)
+        publish.subprocess.run = fake_run([(utc('2026-11-24 10:00'), 45)])          # a clip is published however short
+        publish.publish(journal, 'RAC9', 0, 45)
+        assert [x for x in os.listdir(out) if x.endswith('.zip')] == ['RAC9_PRACTICE_track_clip_0.acreplay.zip']
+    finally:
+        publish.subprocess.run = real_run
+    print('PUBLISH SHORT OK: under %d s not published, clips always, no empty folder left' % publish.MIN_PUBLISHED_SECONDS)
 
 
 if __name__ == '__main__':
