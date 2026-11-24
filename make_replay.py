@@ -13,6 +13,10 @@
                 radius and wing count come from there. Without it every car gets generic wheels.
 --info          next to each file, <file>.json: {"start_unix", "end_unix", "drivers"}, the drivers being the
                 names of the cars that appear in that file (publish.py lists files with it).
+--sun-angle / --time-mult  override the journal's time of day: sun angle at start_unix (AC's scale, 0 =
+                13:00, 16 per hour) and how fast it runs. Journals recorded before 24 Nov 2026 have no sun
+                angle; 0 (13:00) is then assumed. The time of day goes into the replay twice: AC's sun
+                angle and CSP's EXT_PERFRAME_v1, which is what CSP uses.
 
 If the journal folder holds detail.bin (uploads of client/rac_replay_detail.lua, see detail.py), the cars
 that sent it get their real wheel positions, steering, analog pedals, tyre load and slip (scrub sound,
@@ -29,7 +33,7 @@ import numpy as np
 import acreplay as ar
 from cardata import car_geometry
 from detail import load_detail
-from journal import STATUS_BRAKE_LIGHTS, read_journal
+from journal import STATUS_BRAKE_LIGHTS, read_journal, weather_time_mult
 
 
 def retime(t, client_ts, block_s=10.0):
@@ -164,11 +168,28 @@ def prepare_detail(d, t, pos, vel, log=print, label=''):
         log('  %sdetail: %d samples, car never seen moving: timing is approximate' % (label, len(order)))
     return dict(t=out_t[order], offset=offset, hub=np.stack([left, up, look], axis=-1), wav=d['wav'][order],
                 steer=d['steer'][order], gas=d['pedals'][order][:, 0], brake=d['pedals'][order][:, 1],
+                clutch=d['pedals'][order][:, 2],
                 has_pedals=d['has_pedals'][order].astype('f8'), dirt=d['dirt'][order], damage=d['damage'][order],
                 fuel=d['fuel'][order] * 255.0, body_dirt=d['body_dirt'][order],
                 lights=(flags & 1).astype('f8'), horn=((flags >> 1) & 1).astype('f8'),
                 body_noise=noise, has_slip=d['has_slip'][order].astype('f8'), load=d['load'][order],
                 nd_slip=d['nd_slip'][order], slip_ratio=d['slip_ratio'][order])
+
+
+def phase_flag(t, status, phase, bit):
+    """A status flag that CSP sends only in one phase of its 2-bit counter (status bits 15-16 count 0..3,
+    one step per update): 0/1 per sample, the last value seen in that phase carried over the others.
+    Found 21 Nov 2026: bit 26 (car.extraD) comes only in phase 0, bits 18 and 24 only in phase 3."""
+    status = np.asarray(status).astype(np.int64)
+    order = np.argsort(t, kind='stable')
+    st = status[order]
+    mine = ((st >> 15) & 3) == phase
+    idx = np.where(mine, np.arange(len(st)), -1)
+    np.maximum.accumulate(idx, out=idx)
+    v = np.where(idx >= 0, (st[np.clip(idx, 0, None)] >> bit) & 1, 0)
+    out = np.empty(len(st), dtype=np.int64)
+    out[order] = v
+    return out
 
 
 def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=None):
@@ -223,7 +244,8 @@ def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=
             car_samples = dict(t=t, pos=s['pos'], rot=s['rot'], vel=s['vel'], rpm=s['rpm'], gear=s['gear'],
                                steer=steer, gas=s['gas'], wheel_angle=wheel_angle,
                                brake=np.where(s['status'] & STATUS_BRAKE_LIGHTS, 255, 0),
-                               slip=(s['status'][:, None] >> np.arange(4)) & 1)
+                               slip=(s['status'][:, None] >> np.arange(4)) & 1,
+                               extra_d=phase_flag(t, s['status'], 0, 26))
             if detail and cid in detail:
                 order = np.argsort(t, kind='stable')
                 car_detail = prepare_detail(detail[cid], t[order], s['pos'][order].astype('f8'),
@@ -256,6 +278,23 @@ def stretches(t_from, t_to, step, overlap, merge_tail):
     return out
 
 
+def time_of_day(meta, start, a, b, sun_override=None, mult_override=None):
+    """((sun angle at a, at b), (seconds since midnight at a, at b)) for frames from unix time a to b.
+
+    The sun angle at the journal's start_unix comes from the journal (or the override, or 0 = 13:00), and
+    runs at time_mult: the journal's, else the weather string's "_mult=", else 1. AC's sun angle stops at
+    +-80 (08:00 to 18:00); the time of day for CSP does not."""
+    sun = sun_override if sun_override is not None else meta.get('sun_angle')
+    sun = 0.0 if sun is None else float(sun)
+    mult = mult_override if mult_override is not None else meta.get('time_mult')
+    if mult is None:
+        mult = weather_time_mult(meta.get('weather'))
+    mult = 1.0 if mult is None else float(mult)
+    angles = tuple(sun + (x - start) * mult * 16.0 / 3600.0 for x in (a, b))
+    return (tuple(float(np.clip(s, -80, 80)) for s in angles),
+            tuple(ar.sun_angle_to_time_of_day(s) for s in angles))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('journal')
@@ -270,6 +309,8 @@ def main(argv=None):
     p.add_argument('--name')
     p.add_argument('--detail', help="own-car detail file (default: detail.bin in the journal folder, if any)")
     p.add_argument('--info', action='store_true', help='write <file>.json with its time span and drivers')
+    p.add_argument('--sun-angle', type=float, help="sun angle at start_unix, overrides the journal's")
+    p.add_argument('--time-mult', type=float, help="time-of-day multiplier, overrides the journal's")
     args = p.parse_args(argv)
 
     meta, events, samples = read_journal(args.journal)
@@ -302,17 +343,13 @@ def main(argv=None):
         seen = [(first_seen(c), k, c) for k, c in enumerate(cars)]
         cars = [c for t, k, c in sorted((t, k, c) for t, k, c in seen if t is not None)] or cars[:1]
         frames = int((b - a) / dt) + 1
-        sun = meta.get('sun_angle')
-        if sun is None:
-            sun_angle = 0.0
-        else:
-            rate = 16.0 / 3600.0 * float(meta.get('time_mult', 1.0))
-            sun_angle = tuple(float(np.clip(sun + (x - start) * rate, -80, 80)) for x in (a, b))
+        sun_angle, tod = time_of_day(meta, start, a, a + (frames - 1) * dt, args.sun_angle, args.time_mult)
         stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime(a))
         path = os.path.join(args.out, '%s_%s.acreplay' % (prefix, stamp))
         summary = ar.write_replay(path, meta['track'], meta.get('layout', ''), cars, a, frames, args.interval_ms,
                                   meta.get('weather', ''), sun_angle, is_race=meta.get('is_race', True),
-                                  session=meta.get('session'))
+                                  session=meta.get('session'), time_of_day=tod, ambient=meta.get('ambient_c'),
+                                  road=meta.get('road_c'))
         shown = sum(1 for c in summary['cars'] if c['frames_present'])
         detailed = sum(1 for c in summary['cars'] if c['frames_detailed'])
         if args.info:

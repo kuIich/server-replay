@@ -9,8 +9,11 @@ session.json   one JSON object, written when recording starts (rewrite it if mor
     session      name such as "RACE"; is_race true/false (decides how standings are sorted)
     start_unix   unix time of the session start (lights out for a race); only a reference point
     weather      the server's weather GRAPHICS string, copied as is (optional)
-    sun_angle    degrees at start_unix on AC's scale, 0 = 13:00, 16 per hour (optional)
-    time_mult    time-of-day multiplier (optional, default 1)
+    sun_angle    degrees at start_unix on AC's scale, 0 = 13:00, 16 per hour (optional). The recorder
+                 takes the server's SUN_ANGLE, which is the time of day when each session opens (a race
+                 opens WaitTime before lights out).
+    time_mult    time-of-day multiplier (optional; default: the weather string's "_mult=", else 1)
+    ambient_c, road_c   the session's air and road temperature in °C (optional)
     steer_unit   "byte" (default: raw network byte, 127 = centre) or "deg" (see samples)
     cars         [{"id": 0, "model": "...", "skin": "...", "team": "", "nation": ""}, ...]  every slot
 
@@ -47,6 +50,16 @@ import struct
 FORMAT = 'rac-replay-journal/1'
 RECORD = struct.Struct('<dIBBBBHBBI3f3f3ff')
 assert RECORD.size == 64
+
+def weather_time_mult(weather):
+    """Time-of-day multiplier from a WeatherFX weather string such as
+    "sol_01_clear_type=15_time=0_mult=1_start=1750496400" (ACSM writes these), or None. Drivers' games
+    follow this one, not the server's TIME_OF_DAY_MULT (21 Nov 2026: 1 in qualifying and races, 0 in the
+    practice server, matching the time of day in the drivers' own replays)."""
+    import re
+    m = re.search(r'_mult=([0-9]+(?:\.[0-9]+)?)', weather or '')
+    return float(m.group(1)) if m else None
+
 
 STATUS_BRAKE_LIGHTS = 0x10      # checked against a driver's own replay: agrees on 99% of frames
 STATUS_LIGHTS = 0x20            # from AssettoServer's flag list; not yet seen in a recording

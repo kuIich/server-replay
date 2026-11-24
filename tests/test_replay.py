@@ -54,11 +54,32 @@ count = struct.unpack_from('<I', r.m, r.after_cars)[0]
 assert count == len(r.standings) == summary['standings_groups'] + 1, (count, len(r.standings))
 assert (r.standings[-1] == r.standings[-2]).all()
 
-# CSP section: session record first, then one empty per-car record per car
+# CSP section: session record first, then one per-car record per car: the empty record with the car's
+# gear (+1), throttle, clutch (released without own-car detail) and extras where the car is shown
 entries = csp_entries(r)
 assert [n for n, _ in entries] == ['EXT_SESSIONDATA_v1', 'EXT_PERCAR_v7:0', 'EXT_PERCAR_v7:1'], entries
 assert entries[0][1] == ar.csp_session_data('RACE', 3)
-assert zlib.decompress(entries[1][1]) == ar.CSP_PERCAR_EMPTY * 1000
+for k in (0, 1):
+    pc = np.frombuffer(zlib.decompress(entries[1 + k][1]), ar.PERCAR)
+    b = r.frames(k)['b']
+    assert len(pc) == 1000
+    assert (pc['car']['gear'] == b['gear'] + 1).all() and (pc['car']['gas'] == b['gas']).all()
+    assert (pc['car']['clutch'] == ar.CLUTCH_RELEASED).all() and not pc['car']['extras'].any()
+    rest = pc.copy()
+    rest['car']['gear'], rest['car']['gas'], rest['car']['clutch'] = 2, 1, 0      # the empty record's values
+    assert rest.tobytes() == ar.CSP_PERCAR_EMPTY * 1000, 'only those three fields differ from the empty record'
+
+# extra D from the samples; a slot that never appears keeps the empty record
+ed = car('c', 0, [])
+ed.s['extra_d'] = (ed.s['t'] > 30).astype('f8')
+nobody = ar.Car('d', 'skin', 'D')
+edp = os.path.join(tmp, 'extra.acreplay')
+ar.write_replay(edp, 'track', '', [ed, nobody], 0.0, 1000, 60.0)
+ee = csp_entries(ar.Replay(edp))
+pc = np.frombuffer(zlib.decompress(ee[1][1]), ar.PERCAR)
+on = (np.arange(1000) * 0.06) > 30
+assert (pc['car']['extras'][on] == ar.EXTRA_D).all() and not pc['car']['extras'][~on][1:].any()
+assert zlib.decompress(ee[2][1]) == ar.CSP_PERCAR_EMPTY * 1000
 
 # lap table: (ms, 1 for a clean lap)
 assert r.cars[0]['laps'].tolist() == [[20000, 1], [19500, 0]]
@@ -70,6 +91,34 @@ for k, want in ((0, 2), (1, 2)):         # car b's third lap falls while it is a
     marks = int(((b['status'] & ar.STATUS_LAP_DONE) != 0).sum())
     assert marks == want, (k, marks)
     assert not (b['status'][b['present'] == 0] & ar.STATUS_LAP_DONE).any(), 'a hidden frame carries a lap mark'
+
+# time of day: EXT_CONDITIONSVERSION_v1 + EXT_PERFRAME_v1 after the session record, one record per frame
+timed = os.path.join(tmp, 'timed.acreplay')
+weather = 'sol_01_clear_type=15_time=0_mult=1_start=1750496400'
+ar.write_replay(timed, 'track', '', cars, 0.0, 1000, 60.0, weather=weather, session='RACE',
+                time_of_day=(46860.0, 46860.0 + 999 * 0.06), ambient=24, road=30)
+tr = ar.Replay(timed)
+te = csp_entries(tr)
+assert [n for n, _ in te] == ['EXT_SESSIONDATA_v1', 'EXT_CONDITIONSVERSION_v1', 'EXT_PERFRAME_v1',
+                              'EXT_PERCAR_v7:0', 'EXT_PERCAR_v7:1'], [n for n, _ in te]
+assert te[1][1] == struct.pack('<I', 1)
+pf = np.frombuffer(zlib.decompress(te[2][1]), ar.PERFRAME)
+assert len(pf) == 1000
+assert abs(pf['timeOfDay'][0] - 46860.0) < 1e-6 and abs(pf['timeOfDay'][-1] - (46860.0 + 59.94)) < 1e-6
+assert (pf['weatherCurrent'] == 15).all() and (pf['weatherUpcoming'] == 15).all()
+assert (pf['ambientC'] == 24).all() and (pf['roadC'] == 30).all() and not pf['b16'].any() and not pf['clock'].any()
+count = struct.unpack_from('<I', tr.m, tr.after_cars)[0]
+assert count == len(tr.standings), 'the 0.2.11 standings group must still be there'
+# past midnight the time of day wraps
+assert abs(np.frombuffer(zlib.decompress(ar.csp_conditions([86400.0 + 5])), ar.PERFRAME)['timeOfDay'][0] - 5) < 1e-9
+
+# weather names
+for name, want in (('sol_01_clear_type=15_time=0_mult=1_start=1', 15), ('sol_24_light_rain', 6), ('sol_25_rain', 7),
+                   ('3_clear', 15), ('7_heavy_clouds', 19), ('1_heavy_fog', 20), ('2_light_fog', 21),
+                   ('sol_33_heavy_thunderstorm', 2), ('sol_06_overcast', 19), ('something', 15), ('', 15),
+                   ('x_type=7_time=0', 7)):
+    assert ar.weather_type(name) == want, (name, ar.weather_type(name), want)
+assert ar.sun_angle_to_time_of_day(0) == 13 * 3600 and ar.sun_angle_to_time_of_day(80) == 18 * 3600
 
 # without CSP: no extra group, no section
 plain = os.path.join(tmp, 'plain.acreplay')

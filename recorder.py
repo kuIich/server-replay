@@ -52,7 +52,7 @@ import time
 import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from journal import RECORD, JournalWriter  # noqa: E402
+from journal import RECORD, JournalWriter, weather_time_mult  # noqa: E402
 import detail  # noqa: E402
 
 log = logging.getLogger('recorder')
@@ -74,6 +74,34 @@ def game_udp_port(server_dir):
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     cp.read(os.path.join(server_dir, 'assetto', 'cfg', 'server_cfg.ini'), encoding='utf8')
     return cp.getint('SERVER', 'UDP_PORT')
+
+
+def session_time(info, server_dir):
+    """Time-of-day fields for session.json, from ACSM's session message and the instance's server_cfg.ini.
+
+    Each session opens at the server's SUN_ANGLE and the clock then runs at the weather string's
+    "_mult=" (TIME_OF_DAY_MULT if the string has none): drivers' own replays of 21 Nov 2026 showed 13:00 at
+    the opening of both the qualifying and the race (SUN_ANGLE 0, mult 1). start_unix is lights out for
+    a race, which comes WaitTime seconds after the opening, so the sun angle stored for it is that much
+    later. Returns {} when server_cfg.ini cannot be read."""
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        cp.read(os.path.join(server_dir, 'assetto', 'cfg', 'server_cfg.ini'), encoding='utf8')
+        sun = cp.getfloat('SERVER', 'SUN_ANGLE')
+    except (OSError, configparser.Error, ValueError):
+        return {}
+    mult = weather_time_mult(info.get('WeatherGraphics', ''))
+    if mult is None:
+        try:
+            mult = cp.getfloat('SERVER', 'TIME_OF_DAY_MULT')
+        except (configparser.Error, ValueError):
+            mult = 1.0
+    wait = float(info.get('WaitTime') or 0) if info.get('Type') == 3 else 0.0
+    out = dict(sun_angle=round(sun + wait * mult * 16.0 / 3600.0, 4), time_mult=mult, server_sun_angle=sun)
+    for key, name in (('AmbientTemp', 'ambient_c'), ('RoadTemp', 'road_c')):
+        if isinstance(info.get(key), (int, float)):
+            out[name] = info[key]
+    return out
 
 
 def open_capture(iface, port):
@@ -203,7 +231,8 @@ class Recorder:
         self.journal = JournalWriter(folder, track, layout, cars, session=name, is_race=info.get('Type') == 3,
                                      start_unix=start, weather=info.get('WeatherGraphics', ''),
                                      server=info.get('ServerName', ''), label=self.args.label,
-                                     feed='udp-capture' if self.capture else 'acsm-race-control', steer_unit='byte')
+                                     feed='udp-capture' if self.capture else 'acsm-race-control', steer_unit='byte',
+                                     **session_time(info, self.args.server_dir))
         self.key, self.connected = key, {}
         self.samples = os.path.getsize(os.path.join(folder, 'samples.bin')) // RECORD.size if resumed else 0
         if self.args.dump:
