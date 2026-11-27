@@ -23,6 +23,14 @@ events.jsonl   one JSON object per line, appended as things happen, "t" is unix 
     {"t": .., "type": "lap",        "car": 3, "lap_ms": 101234, "cuts": 0}
   A car is drawn only between a connect and the next disconnect. Drivers already connected when the
   recording starts need a connect event too.
+  From ACSM's session log (acsm_log.py; optional, whole-second times):
+    {"t": .., "type": "split",   "car": 3, "index": 0, "split_ms": 44736, "cuts": 0}   cuts so far in the lap
+    {"t": .., "type": "lap_log", "car": 3, "lap_ms": 101234, "cuts": 2, "splits_ms": [44736, 30120, 26378]}
+    {"t": .., "type": "damage",  "car": 3, "driver": "Name", "zones": [front, rear, left, right, max]}
+    {"t": .., "type": "tyres",   "car": 3, "compound": "SV"}
+    {"t": .., "type": "pit",     "car": 3, "in_pit": true}
+    {"t": .., "type": "p2p",     "car": 3, "left": 4, "active": false}
+  make_replay.py takes a lap's cuts from the lap_log event of the same lap when the lap event has none.
 
 samples.bin    fixed 64-byte little-endian records, appended in arrival order, all cars mixed:
     f64 t          unix time in seconds when the update was received

@@ -12,6 +12,7 @@ the game and Content Manager open, at `https://www.retroauto.club/media/replays/
         │                     recorder.py (one per server, systemd)
         │                       · reads the car updates passively off the network (30 Hz)
         │                       · writes a journal per session (journal.py)
+        │                       · adds splits, cuts, damage, tyres, pit from ACSM's session log (acsm_log.py)
         └─CSP script uploads─▶  · stores own-car detail uploads in the journal (detail.py)
           (client/rac_replay_detail.lua,      │ session ends
            via Apache /replay-detail/<label>) ▼
@@ -32,6 +33,7 @@ the game and Content Manager open, at `https://www.retroauto.club/media/replays/
 | `acreplay.py` | `.acreplay` reader and writer. Its docstring is the format reference. |
 | `cardata.py` | Reads wheel positions, tyre radius, steering ratio and wing count from a car's `data.acd` or `data/`. |
 | `journal.py` | The recording journal format (`rac-replay-journal/1`): writer and reader. |
+| `acsm_log.py` | Reads ACSM's session log: splits, laps with cuts, damage, tyre changes, pit, push-to-pass. |
 | `detail.py` | The CSP script's upload format (version 3; version 2 still read) and its storage in `detail.bin`. |
 | `make_replay.py` | Journal → `.acreplay` files (clock alignment, steering decode, own-car detail, hourly split). |
 | `recorder.py` | Records one ACSM server instance (Linux, root: packet capture). |
@@ -40,7 +42,7 @@ the game and Content Manager open, at `https://www.retroauto.club/media/replays/
 | `client/RacDetailTest/` | Offline CSP app that runs the same script and saves its uploads to a file (testing only). |
 | `tools/` | Calibration and test helpers; each file says what it does. `perf-log.sh` logs recorder load once a minute. `csp_replay_data.py` decodes the CSP section of any replay; `replay_fields_match.py` matches it against a log from the RacReplayFieldLogger test app. |
 | `docs/csp-replay-data.md` | What CSP stores in replays (per frame, per car, app streams) and what a driver's game sends to the server, with how sure each field is. |
-| `tests/` | `test_replay.py` (writer), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts), `test_publish.py` (the replay page), `test_split.py` (how a session is split into files). |
+| `tests/` | `test_replay.py` (writer), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts), `test_publish.py` (the replay page), `test_split.py` (how a session is split into files), `test_acsm_log.py` (the session log). |
 | `deploy/` | `push.sh`, and copies of the server's systemd units, env file, Apache config and wrapper, at their server paths. |
 | `docs/history/` | The hand-off notes written while this was built (findings, dead ends, calibration results). |
 
@@ -54,6 +56,7 @@ venv/Scripts/python tests/test_test_app.py     # needs this folder to sit in the
 venv/Scripts/python tests/test_recorder.py
 venv/Scripts/python tests/test_publish.py
 venv/Scripts/python tests/test_split.py
+venv/Scripts/python tests/test_acsm_log.py
 ```
 
 A full check of a change to the converter: run `make_replay.py` on a few journals before and after and
@@ -120,3 +123,6 @@ Republishing finished sessions with new converter code:
   matches the first such upload by position and then remembers the address until the car disconnects;
   matching every upload by position rejected some while racing (21 Nov 2026), and the script then
   pauses for a minute.
+* ACSM's race-control websocket has laps but no cuts; until 27 Nov 2026 every lap in a replay counted as
+  clean. The cuts now come from the session log's lap lines (`make_replay.lap_cuts`). Its damage lines
+  name the driver, not the car, and its times are whole seconds.

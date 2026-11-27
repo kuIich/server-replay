@@ -192,6 +192,17 @@ def phase_flag(t, status, phase, bit):
     return out
 
 
+def lap_cuts(lap, events):
+    """Cuts of a lap event. The websocket's laps carry none (recorder.py); ACSM's session log has the same
+    lap with its cuts (a lap_log event: whole-second time, same lap time give or take a millisecond)."""
+    if lap.get('cuts'):
+        return int(lap['cuts'])
+    for e in events:
+        if e['type'] == 'lap_log' and abs(e['t'] - lap['t']) <= 5 and abs(e.get('lap_ms', -9) - lap['lap_ms']) <= 2:
+            return int(e.get('cuts', 0))
+    return 0
+
+
 def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=None):
     cars = []
     margin = 10.0
@@ -250,7 +261,7 @@ def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=
                 order = np.argsort(t, kind='stable')
                 car_detail = prepare_detail(detail[cid], t[order], s['pos'][order].astype('f8'),
                                             s['vel'][order].astype('f8'), log, 'car %d ' % cid)
-        laps = [(e['t'], e['lap_ms'], e.get('cuts', 0)) for e in mine if e['type'] == 'lap' and e.get('lap_ms', 0) > 0]
+        laps = [(e['t'], e['lap_ms'], lap_cuts(e, mine)) for e in mine if e['type'] == 'lap' and e.get('lap_ms', 0) > 0]
         cars.append(ar.Car(entry['model'], entry.get('skin', ''), name, who.get('nation', entry.get('nation', '')),
                            who.get('team', entry.get('team', '')), samples=car_samples, laps=laps,
                            absent=[(a, b) for a, b in absent if b > t_from - margin and a < t_to + margin],

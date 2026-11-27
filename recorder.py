@@ -30,6 +30,11 @@ traffic goes over IPv6 while the game uses IPv4, when the upload's last car posi
 see detail.py) is within 2 m of a position captured for that car in the last 20 s.
 
 Without --capture there is no sender timestamp: client_ts is 0 and samples carry the receive time.
+
+ACSM's session log (<server dir>/assetto/logs/session/, see acsm_log.py) is read every 3 s and when a
+session closes: splits, laps with their cuts, damage, tyre changes, pit in/out and push-to-pass go into
+the journal as events, with the log's whole-second times. Lines written while the recorder was stopped
+are not picked up.
 """
 import argparse
 import collections
@@ -54,6 +59,7 @@ import websockets
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from journal import RECORD, JournalWriter, weather_time_mult  # noqa: E402
 import detail  # noqa: E402
+import acsm_log  # noqa: E402
 
 log = logging.getLogger('recorder')
 
@@ -191,6 +197,11 @@ class Recorder:
         self.upload_ip = collections.defaultdict(set)
         self.pending = collections.defaultdict(lambda: collections.deque(maxlen=1800))  # addr -> unmatched updates
         self.dropped_unmatched = 0                  # updates lost this session because no car was ever matched
+        # ACSM's session log: splits, cuts, damage, tyres, pit (acsm_log.py)
+        server_dir = getattr(args, 'server_dir', None)
+        self.log_tail = acsm_log.LogTail(os.path.join(server_dir, 'assetto', 'logs', 'session')) if server_dir else None
+        self.log_last = {}                          # (type, car) -> fields last written, for damage and tyres
+        self.log_events = collections.Counter()     # written since the last stats line, by type
 
     # ---- journal lifecycle -------------------------------------------------------------------
     def open_session(self, info, start_time, drivers):
@@ -262,7 +273,9 @@ class Recorder:
         self.journal.flush()
 
     def close_session(self, finished):
+        self.read_log()                 # what the log has of this session so far belongs in this journal
         j, self.journal = self.journal, None
+        self.log_last = {}
         if j is None:
             return
         if finished:
@@ -410,6 +423,37 @@ class Recorder:
                             status=status)
         self.samples += 1
         self.stats_n += 1
+
+    # ---- ACSM's session log ------------------------------------------------------------------
+    def read_log(self):
+        """Writes what is new in ACSM's session log and matters (acsm_log.py) as journal events. Damage
+        lines name the driver: the car is the one connected under that name. Damage and tyre lines that
+        repeat the car's last values are left out."""
+        if self.log_tail is None:
+            return
+        try:
+            lines = self.log_tail.read()
+        except Exception as e:
+            log.warning('session log unreadable: %s: %s', type(e).__name__, e)
+            return
+        for line in lines:
+            e = acsm_log.parse(line)
+            if e is None or self.journal is None:
+                continue
+            if e['type'] == 'damage':
+                cars = [c for c, d in self.connected.items() if d == e['driver']]
+                if len(cars) != 1:
+                    self.log_events['damage of a driver not connected once'] += 1
+                    continue
+                e['car'] = cars[0]
+            if e['type'] in ('damage', 'tyres'):
+                key, value = (e['type'], e['car']), e.get('zones', e.get('compound'))
+                if self.log_last.get(key) == value:
+                    continue
+                self.log_last[key] = value
+            t, kind, car = e.pop('t'), e.pop('type'), e.pop('car')
+            self.journal.event(t, kind, car, **e)
+            self.log_events[kind] += 1
 
     # ---- laps --------------------------------------------------------------------------------
     def laps_from_state(self, msg):
@@ -635,6 +679,7 @@ class Recorder:
     async def housekeeping(self):
         while True:
             await asyncio.sleep(3)
+            self.read_log()
             if self.journal is not None:
                 self.journal.flush()
                 if self.raw:
@@ -651,6 +696,9 @@ class Recorder:
                 log.info('detail uploads in 5 min: %d stored, %d rejected (matched so far: %s)', self.detail_ok,
                          self.detail_rejected, dict(self.detail_paths))
                 self.detail_ok = self.detail_rejected = 0
+            if now - self.stats_t >= 300 and self.log_events:
+                log.info('session log events in 5 min: %s', dict(self.log_events))
+                self.log_events.clear()
             if now - self.stats_t >= 300:
                 if self.unmatched:
                     log.warning('%d car updates from clients whose car is not known yet were dropped', self.unmatched)

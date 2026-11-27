@@ -30,7 +30,7 @@ tar cf - ./*.py tools client/rac_replay_detail.lua | ssh -i "$KEY" "$HOST" "set 
   cd /opt/server-replay
   tar xf - --no-same-owner
   echo '$VERSION' > VERSION
-  python3 -c 'import acreplay, cardata, detail, journal, make_replay, publish, recorder'
+  python3 -c 'import acreplay, acsm_log, cardata, detail, journal, make_replay, publish, recorder'
   install -m 644 client/rac_replay_detail.lua /var/www/html/replay-detail/rac_replay_detail.lua"
 
 echo "deployed $VERSION to $HOST"
