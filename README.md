@@ -41,6 +41,7 @@ the game and Content Manager open, at `https://www.retroauto.club/media/replays/
 | `client/rac_replay_detail.lua` | The CSP online script the race server hands to drivers' games. |
 | `client/RacDetailTest/` | Offline CSP app that runs the same script and saves its uploads to a file (testing only). |
 | `tools/` | Calibration and test helpers; each file says what it does. `perf-log.sh` logs recorder load once a minute. `csp_replay_data.py` decodes the CSP section of any replay; `replay_fields_match.py` matches it against a log from the RacReplayFieldLogger test app. |
+| `docs/site/` | The public guide (`index.html`) and CSP data tables, deployed to `https://www.retroauto.club/media/replay-docs/`. Keep them in step with this README and `docs/csp-replay-data.md`. |
 | `docs/csp-replay-data.md` | What CSP stores in replays (per frame, per car, app streams) and what a driver's game sends to the server, with how sure each field is. |
 | `tests/` | `test_replay.py` (writer), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts), `test_publish.py` (the replay page), `test_split.py` (how a session is split into files), `test_acsm_log.py` (the session log). |
 | `deploy/` | `push.sh`, and copies of the server's systemd units, env file, Apache config and wrapper, at their server paths. |

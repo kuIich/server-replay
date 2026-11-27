@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CSP Replay Data</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,500..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a reference sheet. Header, a sticky filter bar, then one table per record, like a timing sheet. */
+:root {
+  --paper: #f5f7f3; --card: #ffffff; --ink: #17201a; --muted: #59655d; --rule: #d6ddd5; --zebra: #eef2ec;
+  --accent: #1c5b3f; --accent-soft: #dcebe2;
+  --ok: #1c6b44; --ok-bg: #d9efe2; --likely: #7a5a00; --likely-bg: #f6ebc8;
+  --unk: #6b4a8a; --unk-bg: #ebe2f4; --int: #55615a; --int-bg: #e4e9e3;
+  --font-display: "Archivo", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #101512; --card: #151c17; --ink: #e2e8e3; --muted: #98a59c; --rule: #29332c; --zebra: #18201a;
+  --accent: #74c79e; --accent-soft: #1d3326;
+  --ok: #86d6a8; --ok-bg: #173323; --likely: #e8c66a; --likely-bg: #3a3014;
+  --unk: #c9a8ea; --unk-bg: #2e2340; --int: #aab6ae; --int-bg: #232b25; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #101512; --card: #151c17; --ink: #e2e8e3; --muted: #98a59c; --rule: #29332c; --zebra: #18201a;
+  --accent: #74c79e; --accent-soft: #1d3326;
+  --ok: #86d6a8; --ok-bg: #173323; --likely: #e8c66a; --likely-bg: #3a3014;
+  --unk: #c9a8ea; --unk-bg: #2e2340; --int: #aab6ae; --int-bg: #232b25; color-scheme: dark }
+
+* { box-sizing: border-box }
+html { color-scheme: light; -webkit-text-size-adjust: 100% }
+body { margin: 0 }
+img { max-width: 100% }
+[hidden] { display: none !important }
+body { background: var(--paper); color: var(--ink); font: 15px/1.6 var(--font-body); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--paper) }
+.wrap { max-width: 1120px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header.top { padding-block: 40px 20px; border-bottom: 3px solid var(--accent) }
+.eyebrow { font: 600 12px/1 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 12px }
+h1 { font: 800 clamp(30px, 5vw, 48px)/1.05 var(--font-display); font-stretch: 112%; margin: 0 0 14px; text-wrap: balance; letter-spacing: -.01em }
+h2 { font: 700 24px/1.2 var(--font-display); font-stretch: 105%; margin: 0; text-wrap: balance }
+h3 { font: 700 17px/1.3 var(--font-display); margin: 22px 0 8px }
+p, li { max-width: 72ch }
+.lede { font-size: 17px; color: var(--muted); margin: 0 0 18px }
+a { color: var(--accent); text-underline-offset: 3px }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+code, .mono { font-family: var(--font-mono); font-size: .9em }
+code { background: var(--zebra); padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 13px; color: var(--muted) }
+.meta b { color: var(--ink); font-weight: 600 }
+
+.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--paper); border-bottom: 1px solid var(--rule); padding-block: 10px }
+.bar .wrap { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
+.bar input { flex: 1 1 220px; min-width: 0; font: 14px var(--font-body); padding: 8px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--card); color: var(--ink) }
+.chips { display: flex; flex-wrap: wrap; gap: 6px }
+.chip { font: 500 12px/1 var(--font-mono); padding: 7px 10px; border-radius: 999px; border: 1px solid var(--rule); background: var(--card); color: var(--muted); cursor: pointer }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--paper) }
+.count { font: 12px var(--font-mono); color: var(--muted); margin-left: auto }
+
+section.rec { padding-block: 34px 6px; border-bottom: 1px solid var(--rule) }
+.sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 8px }
+.sec-head .tag { font: 500 12px var(--font-mono); color: var(--muted) }
+.scroll { overflow-x: auto; margin: 12px 0 18px; border: 1px solid var(--rule); border-radius: 6px; background: var(--card) }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--rule) }
+th { font: 600 11px/1.3 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); background: var(--zebra); white-space: nowrap }
+tbody tr:last-child td { border-bottom: 0 }
+td.b { font-family: var(--font-mono); white-space: nowrap; color: var(--accent); font-weight: 500 }
+td.t { font-family: var(--font-mono); white-space: nowrap; color: var(--muted) }
+td.c { min-width: 260px }
+tr[hidden] { display: none }
+.conf { display: inline-block; font: 600 11px/1 var(--font-mono); padding: 4px 7px; border-radius: 4px; white-space: nowrap }
+.conf.ok { color: var(--ok); background: var(--ok-bg) }
+.conf.likely { color: var(--likely); background: var(--likely-bg) }
+.conf.unk { color: var(--unk); background: var(--unk-bg) }
+.conf.int { color: var(--int); background: var(--int-bg) }
+.legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 20px; margin: 18px 0 4px; font-size: 13.5px }
+.legend div { display: flex; gap: 10px; align-items: baseline }
+.note { border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; margin: 14px 0; color: var(--ink) }
+.findings { display: grid; gap: 14px; margin: 14px 0 22px; padding: 0; list-style: none; counter-reset: f }
+.findings li { counter-increment: f; display: grid; grid-template-columns: 34px 1fr; gap: 12px; max-width: none }
+.findings li::before { content: counter(f); font: 800 22px/1 var(--font-display); color: var(--accent) }
+.findings li > div { min-width: 0 }
+.findings b { display: block; font-family: var(--font-display); font-size: 16px; margin-bottom: 2px }
+footer { padding-block: 30px 50px; color: var(--muted); font-size: 13px }
+.empty { display: none; padding: 30px 0; color: var(--muted) }
+@media (max-width: 560px) { th, td { padding: 7px 9px } td.c { min-width: 200px } .count { margin-left: 0 } }
+@media (prefers-reduced-motion: no-preference) { .chip { transition: background .15s, color .15s } }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <p class="eyebrow">Retro Auto Club · server replays · reference</p>
+    <h1>CSP Replay Data</h1>
+    <p class="lede">What Custom Shaders Patch stores in an Assetto Corsa replay, what an app can read back from it, and what a driver's game sends to the race server. Each field says how sure we are of its meaning.</p>
+    <div class="meta">
+      <span>Decoded from <b>the RAC1 race, 21 Nov 2026</b> (30 min, 9 drivers on CSP 0.2.11 to 0.3.2)</span>
+      <span>Checked in game <b>24 Nov 2026</b> on CSP 0.3.2-preview2 and 0.2.11</span>
+      <span>Decoder <code>tools/csp_replay_data.py</code></span>
+    </div>
+    <p style="margin:14px 0 0;font-size:14px"><a id="guide-link" href="./">RAC Server Replays</a> explains how the replays are recorded and built.</p>
+  </div>
+</header>
+
+<div class="bar" role="search">
+  <div class="wrap">
+    <input id="q" type="search" placeholder="Filter fields: clutch, damage, 0x4000000, tyre…" aria-label="Filter fields">
+    <div class="chips" role="group" aria-label="Confidence">
+      <button class="chip" id="c-all" data-c="all" aria-pressed="true">All</button>
+      <button class="chip" id="c-ok" data-c="ok" aria-pressed="false">Verified</button>
+      <button class="chip" id="c-likely" data-c="likely" aria-pressed="false">Likely</button>
+      <button class="chip" id="c-unk" data-c="unk" aria-pressed="false">Unknown</button>
+      <button class="chip" id="c-int" data-c="int" aria-pressed="false">Internal</button>
+    </div>
+    <span class="count" id="count" aria-live="polite"></span>
+  </div>
+</div>
+
+<main class="wrap">
+  <div class="legend" aria-label="Confidence legend">
+    <div><span class="conf ok">verified</span><span>Matched a known value. <b>EXACT</b> means the same number on every logged frame.</span></div>
+    <div><span class="conf likely">likely</span><span>A strong pattern; the name is not proven.</span></div>
+    <div><span class="conf unk">unknown</span><span>Seen in the file; the meaning is open.</span></div>
+    <div><span class="conf int">internal</span><span>No app field follows it: CSP uses it itself, for visuals or sound.</span></div>
+  </div>
+
+  <section class="rec" id="apps">
+    <div class="sec-head"><h2>What an app reads in a replay</h2><span class="tag">ac.getCar(i), measured in game</span></div>
+    <p>During playback an app calls the same <code>ac.getCar(i)</code> and <code>ac.getSim()</code> as live. The recording driver's own car (index 0) carries more than the others, because other cars only ever had what the network brought.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Field</th><th>Recording driver's car</th><th>Other drivers' cars</th><th>In a server replay</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="c">Position, speed, <code>rpm</code>, <code>steer</code>, <code>gas</code>, <code>brake</code>, <code>engagedGear</code>, <code>drivetrainSpeed</code>, wheel <code>angularSpeed</code>, <code>slipRatio</code>, <code>load</code>, <code>contactPoint</code></td><td>Base frame</td><td>Same</td><td>Every car, from the base frame</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>gear</code> (selected gear, no neutral between shifts)</td><td>Per-car byte 93 − 2</td><td>Same</td><td>Every car</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>damage[0..4]</code></td><td>Base frame bytes 239–243</td><td>Same</td><td>Every car; real values for detail-script drivers</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>dirt</code></td><td>CSP's dirt stream (≈)</td><td>Dirt stream ÷ 127</td><td>Every car</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>hornActive</code>, <code>isGearGrinding</code></td><td>Base status bits 3 and 9</td><td>Horn the same</td><td>Horn</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>clutch</code></td><td>Per-car byte 95 ÷ 255</td><td>0</td><td>From the detail uploads, else released</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>fuel</code>, <code>engineLifeLeft</code>, wheel <code>tyreDirty</code></td><td>Base bytes × maxFuel/255, × 1000/255, × 20/255</td><td>Fuel meaningless, life 1000, dirt 0</td><td><code>fuel</code> read for car 0 only; CSP simulates the rest</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>lapCount</code>, <code>lapTimeMs</code>, <code>previousLapTimeMs</code></td><td>Base frame</td><td><code>lapTimeMs</code> only</td><td>Every car</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>waterTemperature</code></td><td>80 + per-car byte 100 ÷ 4.25</td><td>80</td><td>80</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c"><code>collidedWith</code>, <code>collisionDepth</code>, <code>collisionPosition</code></td><td>Set during contacts: follow per-car bytes 80 (r 0.98) and 101 (r 0.86); the position's encoding is not found</td><td>None</td><td>None</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="c"><code>extraD</code></td><td>Per-car byte 88 bit 7</td><td>Same</td><td>Every car</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c">Wheel <code>surfaceType</code>, <code>contactNormal</code></td><td>Per-car wheel bytes 10 and 12–15</td><td>Same</td><td>Looked up from the track</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="c">Surface grip, section, valid track, pit lane, <code>isInPitlane</code>, <code>wheelsOutside</code>, <code>splinePosition</code>, <code>racePosition</code>, <code>acceleration</code>, <code>localVelocity</code></td><td>Worked out by CSP during playback; not stored</td><td>Same</td><td>Same</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="c"><code>sim.timeTotalSeconds</code> (time of day)</td><td><code>EXT_PERFRAME_v1</code></td><td>—</td><td>Written since 24 Nov 2026; follows exactly</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="c">Oil and exhaust temperature, oil pressure, battery voltage</td><td>Constant</td><td>Simulated during playback, following rpm</td><td>Simulated</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="c"><b>Tyre wear, grain, blister, flat spot, virtual km, temperatures, pressures, brake temperatures, camber, suspension travel, tyre forces, <code>slipAngle</code>, <code>resetCounter</code>, <code>bestLapTimeMs</code>, wipers, lights, <code>isLastLapValid</code></b></td><td>0 or a constant (temperatures = ambient, pressures garbage)</td><td>Same</td><td>Same</td><td><span class="conf ok">verified</span></td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">No app gets tyre data from a replay, not even from the driver's own recording. To show tyre temperatures, pressures or wear on playback, an app must record them itself with <code>ac.ReplayStream</code> while driving.</p>
+  </section>
+
+  <section class="rec" id="section">
+    <div class="sec-head"><h2>The CSP section of the file</h2><span class="tag">after AC's frames, lap tables and standings</span></div>
+    <p>CSP appends entries as <code>u32 name length, name, u32 data length, data</code>, then the marker <code>__AC_SHADERS_PATCH_v1__</code>, the <code>u32</code> offset of the first entry and <code>u32 1</code>.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Entry</th><th>Size</th><th>Content</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">CONFIG_RACE</td><td class="t">1.4 KB text</td><td class="c">The recording game's whole <code>race.ini</code>: driver name, server name, IP and ports, Content Manager's driven distance. Worth knowing before sharing a replay.</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">WFX_IMPLEMENTATION, WFX_CONTROLLER</td><td class="t">text</td><td class="c">Weather FX style and controller names, e.g. <code>Pure LCS</code>, <code>pureCtrl static</code></td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">EXT_PERRACE_v1, _v2</td><td class="t">8 / 16 B</td><td class="c">Zeros, plus a <code>u32 1</code> at byte 8 of v2</td><td><span class="conf unk">unknown</span></td></tr>
+        <tr><td class="b">EXT_SESSIONDATA_v1</td><td class="t">73 B</td><td class="c">Per session: <code>str name, str spawn, u8 type (1 practice, 2 qualify, 3 race), u16 index, u32 laps, f32 minutes, f32 −1, i32 −1</code></td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">EXT_CONDITIONSVERSION_v1</td><td class="t">4 B</td><td class="c"><code>u32 1</code></td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">EXT_PERFRAME_v1</td><td class="t">zlib, 56 B/frame</td><td class="c">Time of day and weather (below)</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">EXT_PERRACEFRAME_v1</td><td class="t">zlib, 16 B/frame</td><td class="c">Session clock and race flag (below)</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">EXT_PERCAR_v7:&lt;car&gt;</td><td class="t">zlib, 108 B/frame</td><td class="c">Per-car state, one per entry-list slot including empty ones (below)</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">EXT_EXTRASTREAM_v1</td><td class="t">u64 key + zlib</td><td class="c">Per-frame streams: CSP's own (body dirt) and apps' <code>ac.ReplayStream</code></td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">EXT_EXTRABLOB_v1</td><td class="t">u64 key + zlib</td><td class="c">App blobs from <code>ac.writeReplayBlob</code>: the last data written</td><td><span class="conf ok">verified</span></td></tr>
+      </tbody>
+    </table></div>
+    <p><b>Frame timing.</b> CSP samples its records on the graphics frame where the game stores a replay frame. In a VR session those were 52–68 ms apart (median 58.9 ms), not the nominal 60 ms. Use <code>sim.timeToSessionStart</code> to turn frames into times, not <code>frame × 60 ms</code>.</p>
+  </section>
+
+  <section class="rec" id="perframe">
+    <div class="sec-head"><h2>EXT_PERFRAME_v1</h2><span class="tag">56 bytes a frame · time of day and weather</span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Byte</th><th>Type</th><th>Content</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">0</td><td class="t">f64</td><td class="c">Time of day in seconds = <code>sim.timeTotalSeconds</code>. Jumps with the base sun angle at a session switch.</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">8, 9</td><td class="t">u8</td><td class="c">Weather type now and next (<code>ac.WeatherType</code>, 15 = Clear)</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">10</td><td class="t">f16</td><td class="c">Live ambient temperature, °C. The replay's <code>sim.ambientTemperature</code> shows race.ini's value instead.</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">12</td><td class="t">f16</td><td class="c">Road temperature, °C = <code>sim.roadTemperature</code></td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">14</td><td class="t">f16</td><td class="c">21 throughout; not humidity or pressure</td><td><span class="conf unk">unknown</span></td></tr>
+        <tr><td class="b">16–47</td><td class="t"></td><td class="c">Zeros in a dry race; probably rain, wetness and wind</td><td><span class="conf unk">unknown</span></td></tr>
+        <tr><td class="b">48</td><td class="t">f64</td><td class="c">A clock at real speed, as unix seconds (2022-06-03 11:00 at the start). Not what <code>sim.timestamp</code> shows.</td><td><span class="conf unk">unknown</span></td></tr>
+      </tbody>
+    </table></div>
+    <p>Without this entry CSP logs "Replay does not contain time data, switching to fallback mode". Server replays have written it since 24 Nov 2026: each session opens at the server's <code>SUN_ANGLE</code> and runs at the weather string's <code>_mult=</code>.</p>
+  </section>
+
+  <section class="rec" id="perraceframe">
+    <div class="sec-head"><h2>EXT_PERRACEFRAME_v1</h2><span class="tag">16 bytes a frame · session clock and flags</span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Byte</th><th>Type</th><th>Content</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">0</td><td class="t">f32</td><td class="c">ms until the session starts = <code>sim.timeToSessionStart</code>; negative after the start</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">4</td><td class="t">f32</td><td class="c">ms until the session time runs out = <code>sim.sessionTimeLeft</code></td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">8</td><td class="t">u8</td><td class="c">Race flag = <code>sim.raceFlagType</code>: 0 before the start, 1 green at lights out, 2 yellow, 0 at time up, 13 chequered</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">9</td><td class="t">u8</td><td class="c">1 throughout</td><td><span class="conf unk">unknown</span></td></tr>
+      </tbody>
+    </table></div>
+    <p>Server replays do not write this entry yet. Writing it would give apps the session clock and the yellow and chequered flags.</p>
+  </section>
+
+  <section class="rec" id="percar">
+    <div class="sec-head"><h2>EXT_PERCAR_v7:&lt;car&gt;</h2><span class="tag">108 bytes a frame · one per slot</span></div>
+    <p>Bytes 0–79 are four 20-byte wheel blocks (FL, FR, RL, RR), bytes 80–107 the car. "Others" says whether the field is also filled for other drivers' cars in a driver's own recording.</p>
+    <h3>Wheel block (offset within the block)</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Byte</th><th>Type</th><th>Content</th><th>Others</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">0</td><td class="t">f16</td><td class="c">Rises in steps (0 → 0.011), back to 0 when the car is reset</td><td>no</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">2</td><td class="t">f16</td><td class="c">Builds while sliding in the first laps, then wears off (up to 0.14)</td><td>no</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">4</td><td class="t">u16</td><td class="c">0 on a car without brake temperatures</td><td>no</td><td><span class="conf unk">unknown</span></td></tr>
+        <tr><td class="b">6</td><td class="t">f16</td><td class="c">0 to 0.0005, rises with tyre load</td><td>no</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">8</td><td class="t">f16</td><td class="c">±0.02, follows −wheel speed (r 0.94)</td><td>no</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">10</td><td class="t">u8</td><td class="c">Agrees with <code>surfaceType</code> (0 grass, 1 dirt, 2 snow, 255 default), but CSP looks that up from the track: server replays with 255 here still show grass</td><td>yes</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">11</td><td class="t">u8</td><td class="c">16 whenever the car is in the pit lane, and at some other times</td><td>yes</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">12, 14</td><td class="t">f16 × 2</td><td class="c">World-space <code>contactNormal</code>, packed: nx ≈ 2.8 × (b12 − 0.5), nz ≈ −5.9 × (b14 − 0.853); not linear</td><td>yes</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">16</td><td class="t">f16</td><td class="c">Follows lateral g (r 0.95)</td><td>no</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">18</td><td class="t">f16</td><td class="c">Follows longitudinal g and braking (r 0.89)</td><td>no</td><td><span class="conf int">internal</span></td></tr>
+      </tbody>
+    </table></div>
+    <h3>Car part (offset in the record)</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Byte</th><th>Type</th><th>Content</th><th>Others</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">80–87</td><td class="t">u8</td><td class="c">Collision data, nonzero only while touching something; <code>collidedWith</code> follows byte 80 (r 0.98)</td><td>no</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">88</td><td class="t">u8</td><td class="c">Car extras: bit 7 = <code>extraD</code>, also network status bit 0x4000000</td><td>yes</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">89</td><td class="t">u8</td><td class="c">Bit flags (1, 2, 3, 16 seen); 1 and 2 mirror network status bits 0x40000 and 0x1000000</td><td>yes</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">93</td><td class="t">u8</td><td class="c"><code>gear</code> + 2 (1 R, 2 N, 3 first)</td><td>yes</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">95</td><td class="t">u8</td><td class="c"><code>clutch</code> × 255; 255 = pedal released</td><td>no</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">96</td><td class="t">u16</td><td class="c">Short pulses while cornering</td><td>yes</td><td><span class="conf int">internal</span></td></tr>
+        <tr><td class="b">98</td><td class="t">u8</td><td class="c">Throttle: the base frame's gas within ±1 (<code>car.gas</code> is read from the base frame)</td><td>yes</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">100</td><td class="t">u8</td><td class="c"><code>waterTemperature</code> = 80 + byte ÷ 4.25</td><td>no</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">101</td><td class="t">u8</td><td class="c">Follows <code>collisionDepth</code> (r 0.86)</td><td>no</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">104–107</td><td class="t">u8</td><td class="c">Per wheel: 42 + 0.272 × |angular speed, rad/s|</td><td>no</td><td><span class="conf int">internal</span></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="rec" id="streams">
+    <div class="sec-head"><h2>Streams and blobs</h2><span class="tag">EXT_EXTRASTREAM_v1 · EXT_EXTRABLOB_v1</span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Stream</th><th>Rate</th><th>Content</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">Body dirt, one per slot</td><td class="t">1 B / 16 frames</td><td class="c">60 entries whose keys share their last 7 bytes, in car order. Other drivers' <code>car.dirt</code> is exactly this byte ÷ 127.</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">Keys ending 39911b52ea19bd</td><td class="t">1 B / 2 frames</td><td class="c">Seven streams, almost all zero; their nonzero moments coincide with teleports (status bit 0x20000000)</td><td><span class="conf unk">unknown</span></td></tr>
+        <tr><td class="b">App stream (ac.ReplayStream)</td><td class="t">per frame or per N</td><td class="c">The layout's fields packed with no padding, largest type first: <code>{t=double, sec=uint8, ramp=float, wheels=float[4]}</code> was stored as <code>t, ramp, wheels, sec</code>, 29 bytes. The key is a 64-bit hash. Up to 256 B a frame (32 for car scripts). Saved for the whole session: a test app added 0.9 MB per 30 min.</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">App blob (ac.writeReplayBlob)</td><td class="t">once</td><td class="c">The last data written; a 2068-byte blob came back intact</td><td><span class="conf ok">verified</span></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="rec" id="base">
+    <div class="sec-head"><h2>AC's base frame</h2><span class="tag">256 bytes per car per frame · acreplay.BODY</span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Byte</th><th>Content</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">239–243</td><td class="c"><code>car.damage[0..4]</code> in order. <code>acreplay.py</code>'s names <code>dmgFrontDeform</code> (239) and <code>dmgFront</code> (243) are really zones 0 and 4.</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">fuel</td><td class="c">fuel ÷ maxFuel × 255</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">engineHealth</td><td class="c">engine life ÷ 1000 × 255</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">tyreDirt</td><td class="c"><code>tyreDirty</code> (0..20) × 12.75</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">status bit 3 / 9</td><td class="c">Horn / gear grinding</td><td><span class="conf ok">EXACT</span></td></tr>
+        <tr><td class="b">status bit 2048</td><td class="c">Set on a lap's frame: needed for the lap marks on the replay timeline</td><td><span class="conf ok">verified</span></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="rec" id="network">
+    <div class="sec-head"><h2>What a driver's game sends</h2><span class="tag">UDP car update 0x46 · about 31 a second · 62 bytes</span></div>
+    <p><code>u8 0x46, u8 sequence, u32 sender ms, f32 pos[3], f32 rot[3], f32 vel[3], u8 tyre angular speed[4], u8 steer, u8 wheel angle, u16 rpm, u8 gear, u32 status, i16 performance delta, u8 gas, f32 normalised track position</code>. This is nearly all of the 2.7 KB/s a driver sends. Names come from AssettoServer and were checked against the 21 Nov journal.</p>
+    <h3>Status bits</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Bit</th><th>Name (AssettoServer)</th><th>Seen 21 Nov</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="b">0x1–0x8</td><td class="c">Wheel FL..RR locked or spinning</td><td>Rare, as expected</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">0x10</td><td class="c">BrakeLightsOn</td><td>14–23% of a racing driver's samples; agrees with the driver's own replay on 99% of frames</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">0x20</td><td class="c">LightsOn</td><td>Never (day race)</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">0x40</td><td class="c">Horn</td><td>A few presses</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">0x800 / 0x1000 / 0x2000</td><td class="c">IndicateLeft / IndicateRight / HazardsOn</td><td>Never</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">0x4000</td><td class="c">HighBeamsOff</td><td>Once</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">0x200000 / 0x400000</td><td class="c">WiperLevel1 / 2</td><td>Never</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">0x8000 + 0x10000</td><td class="c">Not in AssettoServer: a 2-bit counter (phase 0..3) that steps every update on every client. Some higher bits are multiplexed by it and are only valid in their phase.</td><td>Always</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">0x4000000</td><td class="c">Not in AssettoServer: <code>extraD</code>, phase 0 only</td><td>Held over the other phases it matched the replay to one frame in 8,795</td><td><span class="conf ok">verified</span></td></tr>
+        <tr><td class="b">0x40000, 0x1000000</td><td class="c">Not in AssettoServer: phase 3 only; show up as per-car byte 89 bits 1 and 2</td><td>Yes</td><td><span class="conf unk">unknown</span></td></tr>
+        <tr><td class="b">0x20000000</td><td class="c">Not in AssettoServer: at session start, the race-over teleport and a reset; probably "teleported"</td><td>Yes</td><td><span class="conf likely">likely</span></td></tr>
+        <tr><td class="b">0x20000, 0x800000</td><td class="c">Not in AssettoServer: in every phase, short episodes; 0x800000 mostly near gear changes</td><td>Yes</td><td><span class="conf unk">unknown</span></td></tr>
+        <tr><td class="b">0x100</td><td class="c">Not in AssettoServer</td><td>Once</td><td><span class="conf unk">unknown</span></td></tr>
+      </tbody>
+    </table></div>
+    <h3>CSP's extended messages (0xAB)</h3>
+    <p>Sent over TCP or UDP as <code>u8 0xAB, u8 kind, u8 session id, u16 type, data</code>. AssettoServer handles the handshake and a few Lua events and relays the rest unparsed. The club's servers run ACSM with Kunos's acServer, and which of these pass through there has not been measured.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Type</th><th>Message</th></tr></thead>
+      <tbody>
+        <tr><td class="b">0 / 1</td><td class="c">HandshakeIn / Out: CSP version, WeatherFX and RainFX on, input method, a unique key</td></tr>
+        <tr><td class="b">2–5</td><td class="c">Signature</td></tr>
+        <tr><td class="b">1000 / 1001</td><td class="c">ConditionsV1 / V2</td></tr>
+        <tr><td class="b">2000</td><td class="c">ChatSharedSetup</td></tr>
+        <tr><td class="b">10000 / 10001</td><td class="c">TrackSharedTrigger</td></tr>
+        <tr><td class="b">14000</td><td class="c">DriverNameChange</td></tr>
+        <tr><td class="b">15000</td><td class="c">CarColorChange</td></tr>
+        <tr><td class="b">15001</td><td class="c"><b>CarTyreState</b></td></tr>
+        <tr><td class="b">15002</td><td class="c"><b>CarPartsState</b></td></tr>
+        <tr><td class="b">30000 / 30001</td><td class="c">Chase mode</td></tr>
+        <tr><td class="b">50000</td><td class="c">AdminPenalty</td></tr>
+        <tr><td class="b">60000–60003</td><td class="c"><b>LuaMessage</b>: <code>ac.OnlineEvent</code>, a script's own struct, broadcast, to one car or in range</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">For another driver's car, a game's own recording keeps only what the network carried: the base frame, gear and throttle, the extras byte, surface and contact-normal bytes and the dirt stream. Pedal travel beyond the brake light, clutch, tyre load and slip, collisions and anything about tyres exist only in the driver's own recording. The club's detail script fills that gap in server replays.</p>
+  </section>
+
+  <section class="rec" id="findings" data-static>
+    <div class="sec-head"><h2>Findings that matter</h2></div>
+    <ol class="findings">
+      <li><div><b>Server replays carry the time of day and weather type</b>Since 24 Nov 2026, in <code>EXT_PERFRAME_v1</code>. Rebuilt from its journal, the 21 Nov race matched a driver's own recording within 0.2–18 s: the drivers' games ran the clock at 0.99×.</div></li>
+      <li><div><b>No app gets tyre data in a replay</b>To show tyre temperatures, pressures or wear in replays, an app must record them with <code>ac.ReplayStream</code> while driving.</div></li>
+      <li><div><b>Frame time is uneven</b>Convert frames to times with <code>sim.timeToSessionStart</code>, not <code>frame × 60 ms</code>.</div></li>
+      <li><div><b><code>car.clutch</code> is 1 with the pedal released</b>The SDK says the opposite. In the race the value was 1 for 70% of the time and 0 on the grid.</div></li>
+      <li><div><b>A shared replay contains its recorder's race.ini</b>Driver name, server name, IP and ports, Content Manager's driven distance.</div></li>
+      <li><div><b>An app's replay stream sits in every recording made while it runs</b>About 0.9 MB per 30 minutes for a small test app. Remove test apps when their test is done.</div></li>
+    </ol>
+  </section>
+
+  <section class="rec" id="open" data-static>
+    <div class="sec-head"><h2>Still open</h2></div>
+    <ul>
+      <li>Internal per-car bytes (wheel 0–8, 11, 16–18; car 89, 96, 104–107). Apps never see them, so their names matter only for writing them. Editing copies of a replay and watching what changes on screen would settle them.</li>
+      <li>Status bits 0x20000, 0x40000, 0x800000, 0x1000000, and what the other phases of the counter carry: lights, indicators and the other extras are probably among them.</li>
+      <li>Other extras bits in byte 88, lights, wipers and rain fields (<code>EXT_PERFRAME_v1</code> bytes 16–47): need a recording where they are used.</li>
+      <li>Which CSP extended messages pass through ACSM's acServer: needs a short packet capture of one client.</li>
+    </ul>
+  </section>
+  <p class="empty" id="empty">No field matches that filter.</p>
+</main>
+
+<footer><div class="wrap">Retro Auto Club server replays. Field meanings were measured with in-game test apps and matched against the file's bytes; source: <code>docs/csp-replay-data.md</code> in the server-replay project.</div></footer>
+
+<script>
+(function () {
+  var q = document.getElementById('q');
+  var chips = Array.prototype.slice.call(document.querySelectorAll('.chip'));
+  var rows = Array.prototype.slice.call(document.querySelectorAll('section.rec:not([data-static]) tbody tr'));
+  var count = document.getElementById('count');
+  var conf = 'all';
+  function kind(tr) {
+    var b = tr.querySelector('.conf');
+    if (!b) return 'none';
+    return b.classList.contains('ok') ? 'ok' : b.classList.contains('likely') ? 'likely' : b.classList.contains('unk') ? 'unk' : 'int';
+  }
+  rows.forEach(function (tr) { tr.dataset.k = kind(tr); tr.dataset.text = tr.textContent.toLowerCase(); });
+  function apply() {
+    var term = q.value.trim().toLowerCase(), shown = 0, filtering = term || conf !== 'all';
+    rows.forEach(function (tr) {
+      var ok = (conf === 'all' || tr.dataset.k === conf) && (!term || tr.dataset.text.indexOf(term) >= 0);
+      tr.hidden = !ok; if (ok) shown++;
+    });
+    document.querySelectorAll('section.rec').forEach(function (sec) {
+      if (sec.hasAttribute('data-static')) { sec.hidden = !!filtering; return; }
+      var tables = sec.querySelectorAll('.scroll');
+      var any = false;
+      tables.forEach(function (box) {
+        var vis = box.querySelectorAll('tbody tr:not([hidden])').length > 0;
+        box.hidden = !vis; if (vis) any = true;
+      });
+      sec.hidden = !any;
+    });
+    document.getElementById('empty').style.display = shown ? 'none' : 'block';
+    count.textContent = filtering ? shown + ' of ' + rows.length + ' fields' : rows.length + ' fields';
+  }
+  q.addEventListener('input', apply);
+  chips.forEach(function (c) {
+    c.addEventListener('click', function () {
+      conf = c.dataset.c;
+      chips.forEach(function (o) { o.setAttribute('aria-pressed', o === c ? 'true' : 'false'); });
+      apply();
+    });
+  });
+  apply();
+})();
+</script>
+</body>
+</html>

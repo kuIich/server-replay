@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RAC Server Replays</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,500..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a technical handbook. Sticky contents rail on the left, one chapter per stage of the pipeline. */
+:root {
+  --paper: #f5f7f3; --card: #ffffff; --ink: #17201a; --muted: #59655d; --rule: #d6ddd5; --zebra: #eef2ec;
+  --accent: #1c5b3f; --accent-soft: #dcebe2; --signal: #9a5b00; --signal-bg: #f7ead2;
+  --font-display: "Archivo", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #101512; --card: #151c17; --ink: #e2e8e3; --muted: #98a59c; --rule: #29332c; --zebra: #18201a;
+  --accent: #74c79e; --accent-soft: #1d3326; --signal: #e8b45a; --signal-bg: #3a2c14; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #101512; --card: #151c17; --ink: #e2e8e3; --muted: #98a59c; --rule: #29332c; --zebra: #18201a;
+  --accent: #74c79e; --accent-soft: #1d3326; --signal: #e8b45a; --signal-bg: #3a2c14; color-scheme: dark }
+
+* { box-sizing: border-box }
+html { color-scheme: light; -webkit-text-size-adjust: 100% }
+body { margin: 0 }
+img { max-width: 100% }
+[hidden] { display: none !important }
+body { background: var(--paper); color: var(--ink); font: 15.5px/1.65 var(--font-body) }
+.wrap { max-width: 1180px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)) }
+a { color: var(--accent); text-underline-offset: 3px }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+code, .mono { font-family: var(--font-mono); font-size: .88em }
+code { background: var(--zebra); padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere }
+pre { font: 13px/1.55 var(--font-mono); background: var(--zebra); border: 1px solid var(--rule); border-radius: 6px; padding: 12px 14px; overflow-x: auto; margin: 12px 0 }
+pre code { background: none; padding: 0 }
+p, li { max-width: 70ch }
+
+header.top { padding-block: 44px 28px; border-bottom: 3px solid var(--accent) }
+.eyebrow { font: 600 12px/1 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 14px }
+h1 { font: 800 clamp(32px, 6vw, 56px)/1.02 var(--font-display); font-stretch: 115%; letter-spacing: -.015em; margin: 0 0 16px; text-wrap: balance }
+.lede { font-size: 18px; color: var(--muted); margin: 0; max-width: 62ch }
+.facts { display: flex; flex-wrap: wrap; gap: 10px 28px; margin-top: 22px; font-size: 13.5px; color: var(--muted) }
+.facts b { display: block; font: 700 20px/1.2 var(--font-display); color: var(--ink); font-variant-numeric: tabular-nums }
+
+.layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 48px; padding-block: 8px 40px }
+nav.toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 20px); align-self: start; padding-top: 30px; font-size: 14px }
+nav.toc p { font: 600 11px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px }
+nav.toc ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px }
+nav.toc a { display: flex; gap: 10px; padding: 5px 8px; border-radius: 5px; color: var(--ink); text-decoration: none }
+nav.toc a:hover { background: var(--accent-soft) }
+nav.toc .n { font: 500 12px/1.9 var(--font-mono); color: var(--accent); min-width: 16px }
+main { min-width: 0 }
+
+section.ch { padding-block: 34px 10px; border-bottom: 1px solid var(--rule) }
+section.ch:last-child { border-bottom: 0 }
+.ch-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px }
+.ch-head .n { font: 800 34px/1 var(--font-display); color: var(--accent); font-variant-numeric: tabular-nums }
+h2 { font: 700 27px/1.15 var(--font-display); font-stretch: 105%; margin: 0; text-wrap: balance }
+.files { font: 13px var(--font-mono); color: var(--muted); margin: 0 0 14px }
+h3 { font: 700 17px/1.3 var(--font-display); margin: 26px 0 6px }
+
+.pipe { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; margin: 20px 0 8px; overflow-x: auto }
+.stage { position: relative; padding: 14px 16px 16px; background: var(--card); border: 1px solid var(--rule); min-width: 0 }
+.stage + .stage { border-left: 0 }
+.stage:first-child { border-radius: 8px 0 0 8px }
+.stage:last-child { border-radius: 0 8px 8px 0 }
+.stage .k { font: 600 11px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent) }
+.stage h4 { font: 700 16px/1.25 var(--font-display); margin: 4px 0 6px }
+.stage p { font-size: 13px; line-height: 1.5; color: var(--muted); margin: 0 }
+.stage:not(:last-child)::after { content: ""; position: absolute; right: -8px; top: 22px; width: 14px; height: 14px; background: var(--card); border-top: 1px solid var(--rule); border-right: 1px solid var(--rule); transform: rotate(45deg); z-index: 1 }
+.feeds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0 6px }
+.feed { border-top: 3px solid var(--accent); background: var(--card); border-radius: 0 0 6px 6px; padding: 12px 14px; font-size: 13.5px; line-height: 1.5; min-width: 0 }
+.feed b { display: block; font-family: var(--font-display); font-size: 15px; margin-bottom: 4px }
+.feed .who { display: block; margin-top: 8px; font: 12px var(--font-mono); color: var(--muted) }
+
+.scroll { overflow-x: auto; margin: 12px 0 16px; border: 1px solid var(--rule); border-radius: 6px; background: var(--card) }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--rule) }
+th { font: 600 11px/1.3 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); background: var(--zebra); white-space: nowrap }
+tbody tr:last-child td { border-bottom: 0 }
+td.k { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; color: var(--accent) }
+td.w { min-width: 240px }
+
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0 }
+.compare > div { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; min-width: 0 }
+.compare h4 { font: 700 15px var(--font-display); margin: 0 0 6px }
+.compare ul { margin: 0; padding-left: 18px; font-size: 14px }
+.warn { background: var(--signal-bg); border-left: 3px solid var(--signal); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; font-size: 14.5px }
+.warn b { color: var(--signal) }
+.pitfalls { list-style: none; padding: 0; margin: 14px 0; display: grid; gap: 12px }
+.pitfalls li { max-width: none; border-left: 3px solid var(--signal); padding: 2px 0 2px 14px }
+.pitfalls b { font-family: var(--font-display) }
+.ref { display: block; background: var(--accent-soft); border-radius: 8px; padding: 18px 20px; text-decoration: none; color: var(--ink); margin: 16px 0 }
+.ref b { display: block; font: 700 19px var(--font-display); color: var(--accent); margin-bottom: 2px }
+footer { padding-block: 24px 50px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--rule) }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 0 }
+  nav.toc { position: static; padding-top: 22px }
+  nav.toc ol { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)) }
+  .pipe { grid-template-columns: minmax(0, 1fr) }
+  .stage + .stage { border-left: 1px solid var(--rule); border-top: 0 }
+  .stage:first-child { border-radius: 8px 8px 0 0 }
+  .stage:last-child { border-radius: 0 0 8px 8px }
+  .stage:not(:last-child)::after { right: auto; left: 24px; top: auto; bottom: -8px; transform: rotate(135deg) }
+  .feeds { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@media (max-width: 560px) { .feeds, .compare { grid-template-columns: minmax(0, 1fr) } th, td { padding: 7px 9px } td.w { min-width: 200px } }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <p class="eyebrow">Retro Auto Club · Assetto Corsa</p>
+    <h1>RAC Server Replays</h1>
+    <p class="lede">Every session on the club's race servers is recorded on the server and published as an <code>.acreplay</code> file that Assetto Corsa and Content Manager open, with every car in it. This guide explains each part of the system and what it does.</p>
+    <div class="facts">
+      <span><b>3</b>servers recorded (RAC1, RAC5, RAC6)</span>
+      <span><b>30 Hz</b>car positions, for every car</span>
+      <span><b>1 file</b>per hour of session</span>
+      <span><b>14 days</b>recordings kept</span>
+    </div>
+    <p style="margin:20px 0 0"><a href="https://www.retroauto.club/media/replays/">Replay downloads: retroauto.club/media/replays</a></p>
+  </div>
+</header>
+
+<div class="wrap layout">
+  <nav class="toc" aria-label="Contents">
+    <p>Contents</p>
+    <ol>
+      <li><a href="#overview"><span class="n">·</span>Overview</a></li>
+      <li><a href="#recording"><span class="n">1</span>Recording</a></li>
+      <li><a href="#script"><span class="n">2</span>Drivers' CSP script</a></li>
+      <li><a href="#journal"><span class="n">3</span>The journal</a></li>
+      <li><a href="#building"><span class="n">4</span>Building replays</a></li>
+      <li><a href="#publishing"><span class="n">5</span>Publishing</a></li>
+      <li><a href="#running"><span class="n">·</span>Running it</a></li>
+      <li><a href="#cost"><span class="n">·</span>What it costs</a></li>
+      <li><a href="#pitfalls"><span class="n">·</span>Easy to get wrong</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <section class="ch" id="overview">
+      <div class="ch-head"><h2>Overview</h2></div>
+      <p>A replay saved by a driver's own game shows only what that game saw. The server sees every car, all session long, so a replay built there has the whole field from the first lap to the flag, including drivers who joined late or left early. Nobody has to remember to save anything.</p>
+      <p>A session flows from the drivers' games to the replay page like this:</p>
+      <div class="pipe" role="list" aria-label="How a session flows">
+        <div class="stage" role="listitem"><span class="k">Source</span><h4>Drivers' games</h4><p>Car updates to the server, and detail uploads from the optional CSP script.</p></div>
+        <div class="stage" role="listitem"><span class="k">Chapters 1, 2</span><h4>Recorder</h4><p>One per server. Reads the car updates, ACSM's live feed and log, and the uploads.</p></div>
+        <div class="stage" role="listitem"><span class="k">Chapter 3</span><h4>Journal</h4><p>One folder per session on the server: car samples and events.</p></div>
+        <div class="stage" role="listitem"><span class="k">Chapter 4</span><h4>Converter</h4><p>Turns a journal into <code>.acreplay</code> files the game opens.</p></div>
+        <div class="stage" role="listitem"><span class="k">Chapter 5</span><h4>Publisher</h4><p>Zips the files and lists them on the replay page.</p></div>
+      </div>
+      <h3>What each car gets</h3>
+      <div class="compare">
+        <div><h4>Every car</h4><ul>
+          <li>Position, rotation and speed, 30 times a second</li>
+          <li>Gear, rpm, steering, throttle</li>
+          <li>Brake lights, wheels locking or spinning</li>
+          <li>Laps, with cuts; time of day and weather</li>
+        </ul></div>
+        <div><h4>Drivers running the CSP script</h4><ul>
+          <li>Real wheel and suspension movement, camber, toe</li>
+          <li>Analog pedals and the full steering angle</li>
+          <li>Tyre load and slip: scrub sounds and dust</li>
+          <li>Damage, tyre dirt and body dirt</li>
+        </ul></div>
+      </div>
+    </section>
+
+    <section class="ch" id="recording">
+      <div class="ch-head"><span class="n">1</span><h2>Recording</h2></div>
+      <p class="files">recorder.py · acsm_log.py · one systemd service per server: rac-replay-recorder@RAC1</p>
+      <p>The recorder runs next to each ACSM server instance and writes everything that happens in a session into that session's journal. It sends nothing to the game server and changes nothing in ACSM. It reads four feeds:</p>
+      <div class="feeds">
+        <div class="feed"><b>Car updates</b>The game clients' own UDP packets to the server, read passively off the network interface. About 31 a second per car, with the sender's own timestamp.<span class="who">every car</span></div>
+        <div class="feed"><b>ACSM live feed</b>ACSM's race-control websocket: sessions starting and ending, drivers connecting and leaving, laps.<span class="who">sessions · drivers · laps</span></div>
+        <div class="feed"><b>ACSM session log</b>Read every 3 s: split times, cuts per lap, damage, tyre changes, pit in and out, push-to-pass. Since 27 Nov 2026.<span class="who">every car</span></div>
+        <div class="feed"><b>Detail uploads</b>HTTP uploads from the drivers' CSP script, passed on by Apache from <code>/replay-detail/&lt;server&gt;</code>.<span class="who">script drivers only</span></div>
+      </div>
+      <h3>Sessions</h3>
+      <p>A new journal folder starts with each session: practice, qualifying, each race. When ACSM ends a session the recorder closes the journal and starts the publisher. A session in which nobody drove leaves no journal behind. If the recorder restarts mid-session it picks the same journal up again and carries on.</p>
+      <h3>Which car a packet belongs to</h3>
+      <p>Each game announces its car slot when it connects, and the recorder links the sender's address to that car. If it missed the announcement, it matches the packet's position against the positions ACSM reports.</p>
+      <h3>Trusting uploads</h3>
+      <p>A detail upload says which car it is for, but the recorder only stores it if that car is really driven from the sending address. Many drivers' web traffic leaves over IPv6 while the game uses IPv4. In that case the first upload has to match a position the server saw for that car in the last 20 s, within 2 m. After that the address is remembered until the car disconnects.</p>
+    </section>
+
+    <section class="ch" id="script">
+      <div class="ch-head"><span class="n">2</span><h2>Drivers' CSP script</h2></div>
+      <p class="files">client/rac_replay_detail.lua · detail.py (upload format, version 3)</p>
+      <p>The network protocol leaves out a lot: pedal travel, how far each wheel moves, tyre slip. The race server hands drivers' games a small CSP online script that samples the driver's own car and uploads it, so the server replay can show that car as it really moved.</p>
+      <h3>What the driver controls</h3>
+      <p>In the chat app's extras menu (lightbulb icon) under <b>Replay detail</b>: <b>Full</b> (the default), <b>No pedals</b> or <b>Off</b>. Off sends nothing at all. The choice is kept on the driver's PC.</p>
+      <h3>What is sent</h3>
+      <p>A sample every 60 ms (every 2 s while parked), uploaded in batches every 3 s as a binary HTTP POST. Each 102-byte sample holds:</p>
+      <ul>
+        <li>steering angle; throttle, brake, clutch and handbrake (left out with "No pedals")</li>
+        <li>each wheel's position and orientation relative to the car; wheel speeds</li>
+        <li>tyre load, slip and slip ratio; tyre dirt</li>
+        <li>damage per zone, fuel, body dirt; headlights, horn, in the pit lane</li>
+      </ul>
+      <p>That comes to about 1.3 KB/s per driver while racing. After three failed uploads in a row the script pauses for a minute.</p>
+      <div class="warn"><b>Self-reported data.</b> Uploads only add detail to a car the server is already drawing. They never move a car or change contacts, and they are only stored for the car that is driven from the sending address.</div>
+      <h3>Turning it on for an event</h3>
+      <p>In the ACSM event, set <b>Required Minimum CSP Version</b> (2144 or later; the club uses 2651), then add this to the CSP extra options, with the header written literally as shown:</p>
+      <pre><code>[SCRIPT_...]
+SCRIPT = 'https://www.retroauto.club/replay-detail/rac_replay_detail.lua?v=24'
+UPLOAD_URL = 'https://www.retroauto.club/replay-detail/&lt;server label&gt;'</code></pre>
+      <p>Without the required CSP version CSP never runs the script, and with any other section name neither. Restart the event in ACSM for changes to apply.</p>
+    </section>
+
+    <section class="ch" id="journal">
+      <div class="ch-head"><span class="n">3</span><h2>The journal</h2></div>
+      <p class="files">journal.py · format rac-replay-journal/1 · /var/lib/server-replay/journals/&lt;server&gt;/&lt;UTC start&gt;_&lt;track&gt;_&lt;session&gt;/</p>
+      <p>The journal is the raw recording of one session, kept on the server for 14 days. Replays are always built from it, so a better converter can rebuild old sessions without recording them again.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>File</th><th>What it holds</th></tr></thead>
+        <tbody>
+          <tr><td class="k">session.json</td><td class="w">Track and layout, session type, start time (lights out for a race), weather, time of day and its speed, air and road temperature, every car slot with its model and skin.</td></tr>
+          <tr><td class="k">events.jsonl</td><td class="w">One line per event as it happens: connect and disconnect, laps, and from the session log: splits, laps with cuts, damage, tyre changes, pit in and out, push-to-pass.</td></tr>
+          <tr><td class="k">samples.bin</td><td class="w">Fixed 64-byte records, one per car update: time received, sender's timestamp, car, gear, steering, throttle, rpm, front-wheel angle, status flags, position, rotation, velocity.</td></tr>
+          <tr><td class="k">detail.bin</td><td class="w">The accepted uploads from drivers' CSP script, as received.</td></tr>
+        </tbody>
+      </table></div>
+      <p>An hour of race with 9 or 10 drivers comes to 50–90 MB of journal.</p>
+    </section>
+
+    <section class="ch" id="building">
+      <div class="ch-head"><span class="n">4</span><h2>Building replays</h2></div>
+      <p class="files">make_replay.py · acreplay.py (file format reader and writer) · cardata.py (car data)</p>
+      <p>The converter turns a journal into <code>.acreplay</code> files: AC's own frames, lap tables and standings, followed by the section Custom Shaders Patch reads. It works through these steps:</p>
+      <div class="scroll"><table>
+        <thead><tr><th>Step</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td class="k">Clock</td><td class="w">Receive times jitter with network delay; the senders' own timestamps do not. Each car's samples are re-timed on its own clock, then laid onto 60 ms frames.</td></tr>
+          <tr><td class="k">Drivers</td><td class="w">Who drove each car when. A car is shown only while connected; with a driver change, the name is whoever drove most of that file.</td></tr>
+          <tr><td class="k">Steering</td><td class="w">The network sends a steering byte in whole degrees and a front-wheel angle; both are decoded with the car's steering ratio.</td></tr>
+          <tr><td class="k">Car geometry</td><td class="w">Wheel positions, tyre radius, steering ratio and wing count come from the car's <code>data.acd</code>. Without it a car gets generic wheels.</td></tr>
+          <tr><td class="k">Detail</td><td class="w">For script drivers: real wheels and suspension, analog pedals, full steering, tyre load and slip, damage and dirt, matched to the server's clock per stint.</td></tr>
+          <tr><td class="k">Laps</td><td class="w">Laps from ACSM's live feed, each with its cuts from the session log; a cut lap counts as invalid. Lap marks appear on the replay timeline.</td></tr>
+          <tr><td class="k">Time of day</td><td class="w">Each session opens at the server's sun angle and runs at the weather's time speed. Written both as AC's sun angle and in CSP's per-frame record, which is the one CSP shows.</td></tr>
+          <tr><td class="k">CSP section</td><td class="w">Per-car records for every car (gear, throttle, clutch, extras), so apps read the same fields for every car in playback.</td></tr>
+          <tr><td class="k">Splitting</td><td class="w">One file per hour, each running 30 s into the next. A last stretch under 10 minutes joins the hour before it, so a 60-minute qualifying with its final laps stays one file.</td></tr>
+        </tbody>
+      </table></div>
+      <a class="ref" id="data-link" href="csp-replay-data.html"><b>CSP Replay Data</b>Field-by-field tables of what CSP stores in a replay, what an app can read back, and what a driver's game sends to the server.</a>
+    </section>
+
+    <section class="ch" id="publishing">
+      <div class="ch-head"><span class="n">5</span><h2>Publishing</h2></div>
+      <p class="files">publish.py · /usr/local/sbin/rac-replay-publish · rac-replay-prune.timer</p>
+      <p>When a session ends the recorder starts the publisher. It runs the converter, zips each file and rebuilds the replay page.</p>
+      <ul>
+        <li><b>The page</b> lists one row per file, newest first, with its start and end time, server, session (with "part 2 of 3" when split), the drivers in that file and the size.</li>
+        <li><b>Short files</b> under 2 minutes are not published; their journal is kept. Hours in which nobody drove are not listed.</li>
+        <li><b>Clips</b>: any stretch of a session can be published as its own file next to the full session, however short.</li>
+        <li><b>Retention</b>, daily at 05:15: journals are kept 14 days; published replays up to 20 GB in all, oldest removed first.</li>
+      </ul>
+    </section>
+
+    <section class="ch" id="running">
+      <div class="ch-head"><h2>Running it</h2></div>
+      <h3>Where things live on the server</h3>
+      <div class="scroll"><table>
+        <thead><tr><th>Path</th><th>What</th></tr></thead>
+        <tbody>
+          <tr><td class="k">/opt/server-replay/</td><td class="w">The code; <code>VERSION</code> names the commit.</td></tr>
+          <tr><td class="k">/etc/server-replay/&lt;label&gt;.env</td><td class="w">Which ACSM instance folder the recorder watches (<code>SERVER_00</code> is RAC1, <code>SERVER_04</code> RAC5, <code>SERVER_05</code> RAC6) and its options.</td></tr>
+          <tr><td class="k">/etc/systemd/system/rac-replay-recorder@.service</td><td class="w">One recorder per server label.</td></tr>
+          <tr><td class="k">/etc/apache2/conf-available/rac-replay-detail.conf</td><td class="w">Passes <code>/replay-detail/&lt;label&gt;</code> on to that server's recorder.</td></tr>
+          <tr><td class="k">/var/www/html/replay-detail/</td><td class="w">The CSP script as drivers' games download it.</td></tr>
+          <tr><td class="k">/var/lib/server-replay/journals/</td><td class="w">Recordings, one folder per session.</td></tr>
+          <tr><td class="k">/var/lib/server-replay/cars/</td><td class="w">Replay-only car data for cars the race servers carry without a <code>data.acd</code>. Never put these in the race servers' own content: a <code>data.acd</code> there turns on checksums for that car.</td></tr>
+          <tr><td class="k">/var/www/html/media/replays/</td><td class="w">Published replays and the page.</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Deploying a change</h3>
+      <pre><code>deploy/push.sh                                        # backs up, then copies code and the CSP script
+systemctl restart rac-replay-recorder@RAC1            # only if recorder code changed; between sessions</code></pre>
+      <p>The converter and publisher pick up new code with the next session. To rebuild a finished session: <code>rac-replay-publish &lt;journal folder&gt; &lt;label&gt;</code>.</p>
+      <h3>Adding a server</h3>
+      <ol>
+        <li>An env file with its <code>SERVER_DIR</code> and a detail port, <code>1840N</code> for <code>SERVER_0N</code>.</li>
+        <li>A <code>&lt;Location "/replay-detail/&lt;label&gt;"&gt;</code> block in the Apache config, then reload Apache.</li>
+        <li><code>systemctl enable --now rac-replay-recorder@&lt;label&gt;</code></li>
+        <li>Turn the script on in the server's events (chapter 2).</li>
+      </ol>
+      <h3>Tests</h3>
+      <p>Seven test files under <code>tests/</code> run on a PC with Python, numpy and websockets: the replay writer, the CSP script in LuaJIT, the offline test app, which uploads the recorder accepts, the replay page, how sessions are split, and the session log. For anything about how the game shows a replay, the real test is opening it in game on both an old (0.2.11) and a current CSP.</p>
+    </section>
+
+    <section class="ch" id="cost">
+      <div class="ch-head"><h2>What it costs</h2></div>
+      <p>Measured on 21 Nov 2026 with 9 to 10 drivers, over an hour of qualifying and two 25-minute races:</p>
+      <div class="scroll"><table>
+        <thead><tr><th>Item</th><th>Measured</th></tr></thead>
+        <tbody>
+          <tr><td class="k">Recorder</td><td class="w">1–1.2% of one CPU core, 37–39 MB memory</td></tr>
+          <tr><td class="k">Driver script upload</td><td class="w">1.25–1.5 KB/s per racing driver; 78 MB for the whole evening</td></tr>
+          <tr><td class="k">Driver's game, for comparison</td><td class="w">2.8 KB/s up, 21.5 KB/s down</td></tr>
+          <tr><td class="k">Publishing a race</td><td class="w">About 2 s of one core, 440 MB peak memory</td></tr>
+          <tr><td class="k">Journal / zipped replay</td><td class="w">87 MB / 53 MB for the hour of qualifying; about 50 MB / 37 MB per 30-minute race</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="ch" id="pitfalls">
+      <div class="ch-head"><h2>Easy to get wrong</h2></div>
+      <ul class="pitfalls">
+        <li><b>CSP 0.2.11 crashes</b> on a replay with a CSP section unless the standings table has one more group than its count says. Club drivers run CSP 0.2.11, 0.3.0 and 0.3.2, so every change is checked on old and new.</li>
+        <li><b>Lua UI text for older CSP</b> must be plain strings: a <code>{title, tooltip}</code> table shows as <code>table: 0x...</code>.</li>
+        <li><b>Tyre dust</b> needs a CSP per-car record for every car; <b>timeline lap marks</b> need a status bit on the lap's frame. Both were found by editing copies of a real replay.</li>
+        <li><b>The game's session clock</b> restarts each time a driver joins, so script detail is tied to the server's clock per stint.</li>
+        <li><b>"Practice" under a driver's name</b> after a car switch in a race replay is the game's own; its own recordings show it too.</li>
+        <li><b>Time of day</b> comes from CSP's per-frame record, not AC's sun angle. Sessions run at the weather string's time speed, not the server's <code>TIME_OF_DAY_MULT</code>.</li>
+        <li><b>Uploads from another address</b> than the game are normal (IPv6). Matching every upload by position rejected some mid-race; the address is now remembered after the first match.</li>
+        <li><b>ACSM's live feed has no cuts.</b> Until 27 Nov 2026 every lap counted as clean. Cuts now come from the session log, whose damage lines name the driver rather than the car, and whose times are whole seconds.</li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<footer><div class="wrap">Retro Auto Club server replays. Source and tests: the server-replay project (README.md and the docstrings of each file are the detailed reference).</div></footer>
+</body>
+</html>
