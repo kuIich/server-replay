@@ -43,7 +43,7 @@ the game and Content Manager open, at `https://www.retroauto.club/media/replays/
 | `tools/` | Calibration and test helpers; each file says what it does. `perf-log.sh` logs recorder load once a minute. `csp_replay_data.py` decodes the CSP section of any replay; `replay_fields_match.py` matches it against a log from the RacReplayFieldLogger test app. |
 | `docs/site/` | The public guide (`index.html`) and CSP data tables, deployed to `https://www.retroauto.club/media/replay-docs/`. Keep them in step with this README and `docs/csp-replay-data.md`. |
 | `docs/csp-replay-data.md` | What CSP stores in replays (per frame, per car, app streams) and what a driver's game sends to the server, with how sure each field is. |
-| `tests/` | `test_replay.py` (writer), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts), `test_publish.py` (the replay page), `test_split.py` (how a session is split into files), `test_acsm_log.py` (the session log). |
+| `tests/` | `test_replay.py` (writer), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts), `test_publish.py` (the replay page), `test_split.py` (how a session is split into files), `test_crew.py` (car names after a driver swap), `test_acsm_log.py` (the session log). |
 | `deploy/` | `push.sh`, and copies of the server's systemd units, env file, Apache config and wrapper, at their server paths. |
 | `docs/history/` | The hand-off notes written while this was built (findings, dead ends, calibration results). |
 
@@ -57,6 +57,7 @@ venv/Scripts/python tests/test_test_app.py     # needs this folder to sit in the
 venv/Scripts/python tests/test_recorder.py
 venv/Scripts/python tests/test_publish.py
 venv/Scripts/python tests/test_split.py
+venv/Scripts/python tests/test_crew.py
 venv/Scripts/python tests/test_acsm_log.py
 ```
 
@@ -127,3 +128,6 @@ Republishing finished sessions with new converter code:
 * ACSM's race-control websocket has laps but no cuts; until 27 Nov 2026 every lap in a replay counted as
   clean. The cuts now come from the session log's lap lines (`make_replay.lap_cuts`). Its damage lines
   name the driver, not the car, and its times are whole seconds.
+* A replay holds one driver name per car, and the game's own recordings keep a single name through a
+  driver swap. A file names everyone who drove the car in it for 60 s or more, in order and shortened
+  (`make_replay.crew_name`: "D. Czemmel / G. Smith"); the info file's driver list keeps the full names.

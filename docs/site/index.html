@@ -239,7 +239,7 @@ UPLOAD_URL = 'https://www.retroauto.club/replay-detail/&lt;server label&gt;'</co
         <thead><tr><th>Step</th><th>What it does</th></tr></thead>
         <tbody>
           <tr><td class="k">Clock</td><td class="w">Receive times jitter with network delay; the senders' own timestamps do not. Each car's samples are re-timed on its own clock, then laid onto 60 ms frames.</td></tr>
-          <tr><td class="k">Drivers</td><td class="w">Who drove each car when. A car is shown only while connected; with a driver change, the name is whoever drove most of that file.</td></tr>
+          <tr><td class="k">Drivers</td><td class="w">Who drove each car when. A car is shown only while connected; with a driver change (a swap), the file names everyone who drove the car in it for a minute or more, in order and shortened: "D. Czemmel / G. Smith".</td></tr>
           <tr><td class="k">Steering</td><td class="w">The network sends a steering byte in whole degrees and a front-wheel angle; both are decoded with the car's steering ratio.</td></tr>
           <tr><td class="k">Car geometry</td><td class="w">Wheel positions, tyre radius, steering ratio and wing count come from the car's <code>data.acd</code>. Without it a car gets generic wheels.</td></tr>
           <tr><td class="k">Detail</td><td class="w">For script drivers: real wheels and suspension, analog pedals, full steering, tyre load and slip, damage and dirt, matched to the server's clock per stint.</td></tr>

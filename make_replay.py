@@ -203,6 +203,26 @@ def lap_cuts(lap, events):
     return 0
 
 
+MIN_CREW_S = 60.0   # a driver in a car for less of a file than this is left out of its name (the 30 s overlap)
+
+
+def short_name(name):
+    """"David Czemmel" -> "D. Czemmel"; one-word names, and names not starting with a letter (a tag such
+    as "[RAC] ..."), stay as they are."""
+    words = name.split()
+    if len(words) < 2 or not words[0][:1].isalpha():
+        return name
+    return '%s. %s' % (words[0][0], words[-1])
+
+
+def crew_name(crew):
+    """The one name a replay holds for a car: its driver, or everyone who drove it, shortened."""
+    crew = [n for n in crew if n]
+    if len(crew) <= 1:
+        return crew[0] if crew else ''
+    return ' / '.join(short_name(n) for n in crew)
+
+
 def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=None):
     cars = []
     margin = 10.0
@@ -238,12 +258,18 @@ def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=
             spans.append((connected_from, np.inf, driver))
         elif had_connection_events:
             absent.append((last_gone, np.inf))
+        first_in = {}
         for a, b, name in spans:
-            name_time[name] = name_time.get(name, 0.0) + max(0.0, min(b, t_to) - max(a, t_from))
-        # the replay has room for one name per car: whoever drove most of this stretch
-        name = max(name_time, key=name_time.get) if name_time and max(name_time.values()) > 0 else \
+            inside = max(0.0, min(b, t_to) - max(a, t_from))
+            name_time[name] = name_time.get(name, 0.0) + inside
+            if inside > 0:
+                first_in.setdefault(name, max(a, t_from))
+        # The replay has room for one name per car: everyone who drove it in this stretch, in the order they
+        # did (a driver swap), shortened; nation and team from whoever drove most.
+        main = max(name_time, key=name_time.get) if name_time and max(name_time.values()) > 0 else \
             (spans[-1][2] if spans else '')
-        who = info.get(name, {})
+        crew = sorted((n for n in first_in if n and name_time[n] >= MIN_CREW_S), key=first_in.get) or [main]
+        who = info.get(main, {})
 
         car_samples, car_detail = None, None
         if len(s):
@@ -262,10 +288,12 @@ def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=
                 car_detail = prepare_detail(detail[cid], t[order], s['pos'][order].astype('f8'),
                                             s['vel'][order].astype('f8'), log, 'car %d ' % cid)
         laps = [(e['t'], e['lap_ms'], lap_cuts(e, mine)) for e in mine if e['type'] == 'lap' and e.get('lap_ms', 0) > 0]
-        cars.append(ar.Car(entry['model'], entry.get('skin', ''), name, who.get('nation', entry.get('nation', '')),
-                           who.get('team', entry.get('team', '')), samples=car_samples, laps=laps,
-                           absent=[(a, b) for a, b in absent if b > t_from - margin and a < t_to + margin],
-                           geometry=geo, detail=car_detail))
+        car = ar.Car(entry['model'], entry.get('skin', ''), crew_name(crew), who.get('nation', entry.get('nation', '')),
+                     who.get('team', entry.get('team', '')), samples=car_samples, laps=laps,
+                     absent=[(a, b) for a, b in absent if b > t_from - margin and a < t_to + margin],
+                     geometry=geo, detail=car_detail)
+        car.crew = [n for n in crew if n]
+        cars.append(car)
         if cars_dir and geo is None:
             log('  no car data for %s: generic wheels' % entry['model'])
     return cars
@@ -365,9 +393,9 @@ def main(argv=None):
         detailed = sum(1 for c in summary['cars'] if c['frames_detailed'])
         if args.info:
             drivers = []
-            for c in summary['cars']:
-                if c['frames_present'] and c['driver'] and c['driver'] not in drivers:
-                    drivers.append(c['driver'])
+            for car, c in zip(cars, summary['cars']):
+                if c['frames_present']:
+                    drivers += [n for n in car.crew if n not in drivers]
             with open(path + '.json', 'w', encoding='utf8') as f:
                 json.dump(dict(start_unix=a, end_unix=b, drivers=drivers), f)
         print('%s: %s to %s UTC, %d frames, %d of %d cars seen, %d with own-car detail, %.0f MB' % (
