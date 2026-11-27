@@ -81,7 +81,50 @@ def main():
     assert got == want, 'page rows differ'
     assert 'part 3 of 3' not in page, 'the empty hour is listed'
     print('PUBLISH INDEX OK: %d rows, newest first by file start, empty hour left out' % len(got))
+    groups()
     short_files()
+
+
+def groups():
+    """Practice files of one server, track and layout are one collapsed group, wherever its newest file
+    falls; races, qualifying and a lone practice file stand alone."""
+    global WEB
+    WEB = publish.WEB = tempfile.mkdtemp()
+    session('RAC1', '20261116-1424_PRACTICE', 'PRACTICE', '2026-11-16 14:24',
+            [('2026-11-20 10:00', 10), ('2026-11-20 11:00', 10)], ['A'],
+            parts={0: dict(start_unix=utc('2026-11-20 10:00'), end_unix=utc('2026-11-20 11:00') + 30, drivers=['A']),
+                   1: dict(start_unix=utc('2026-11-20 11:00'), end_unix=utc('2026-11-20 11:40'), drivers=['A', 'B'])})
+    session('RAC1', '20261121-1934_RACE', 'RACE', '2026-11-21 19:34', [('2026-11-21 19:33', 10)], ['A', 'B'])
+    session('RAC1', '20261121-2003_PRACTICE', 'PRACTICE', '2026-11-21 20:03',
+            [('2026-11-21 20:03', 10)], ['C'],
+            parts={0: dict(start_unix=utc('2026-11-21 20:03'), end_unix=utc('2026-11-21 21:00'), drivers=['C', 'B'])})
+    session('RAC1', '20261122-1000_other_PRACTICE', 'PRACTICE', '2026-11-22 10:00', [('2026-11-22 10:00', 10)], ['D'])
+    session('RAC6', '20261121-1000_PRACTICE', 'PRACTICE', '2026-11-21 10:00', [('2026-11-21 10:00', 10)], ['E'])
+    for d in os.listdir(os.path.join(WEB, 'RAC1')):     # another track on the same server
+        if 'other' in d:
+            p = os.path.join(WEB, 'RAC1', d, 'info.json')
+            info = json.load(open(p))
+            json.dump(dict(info, track='other'), open(p, 'w'))
+
+    got = [[(r[2]['rel'], r[3][-28:-15]) for r in g] for g in publish.index_groups()]
+    want = [
+        [('RAC1/20261122-1000_other_PRACTICE', '20261122-1000')],
+        [('RAC1/20261121-2003_PRACTICE', '20261121-2003'),
+         ('RAC1/20261116-1424_PRACTICE', '20261120-1100'),
+         ('RAC1/20261116-1424_PRACTICE', '20261120-1000')],
+        [('RAC1/20261121-1934_RACE', '20261121-1933')],
+        [('RAC6/20261121-1000_PRACTICE', '20261121-1000')],
+    ]
+    assert got == want, got
+
+    publish.build_index()
+    page = open(os.path.join(WEB, 'index.html'), encoding='utf8').read()
+    heads = re.findall(r'<tr class="head"><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td>', page)
+    assert heads == [('2026-11-20 &ndash; 2026-11-21', 'RAC1', 'PRACTICE (3 files)', 'track', 'A, B, C')], heads
+    assert page.count('<tbody class="members">') == 1 and page.count('<tr><td>') == 6
+    members = page.split('<tbody class="members">')[1].split('</tbody>')[0]
+    assert members.count('<tr><td>') == 3 and 'RACE' not in members
+    print('PUBLISH GROUPS OK: practice grouped by server and track across restarts, the rest stands alone')
 
 
 def short_files():

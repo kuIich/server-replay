@@ -186,36 +186,99 @@ def index_rows():
     return rows
 
 
+GROUPED_SESSIONS = ('PRACTICE', 'BOOKING')
+
+
+def index_groups():
+    """index_rows() gathered for the page, newest group first: the practice files of one server, track and
+    layout form one group (a week's practice, however often the server restarted it); every other file
+    stands alone."""
+    groups, order = {}, []
+    for r in index_rows():
+        s = r[2]
+        if (s.get('session') or '').upper() in GROUPED_SESSIONS:
+            key = (s.get('label'), s.get('session'), s['track'], s.get('layout') or '')
+        else:
+            key = len(order)                        # stands alone
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(r)
+    return [groups[k] for k in order]
+
+
+def span_text(start, end):
+    if end is None or time.gmtime(start)[:3] == time.gmtime(end)[:3]:
+        return time.strftime('%Y-%m-%d %H:%M', time.gmtime(start)) + \
+            (time.strftime('&ndash;%H:%M', time.gmtime(end)) if end else '') + ' UTC'
+    return time.strftime('%Y-%m-%d', time.gmtime(start)) + time.strftime(' &ndash; %Y-%m-%d', time.gmtime(end))
+
+
+def track_text(s):
+    return s['track'] + (' / ' + s['layout'] if s.get('layout') else '')
+
+
 def build_index():
     os.makedirs(WEB, exist_ok=True)
-    rows = []
-    for start, end, s, x, part, drivers in index_rows():
-        link = '<a href="%s/%s">%s</a> (%.0f MB)' % (html.escape(s['rel']), html.escape(x), html.escape(x),
-                                                    os.path.getsize(os.path.join(s['path'], x)) / 1e6)
-        when = time.strftime('%Y-%m-%d %H:%M', time.gmtime(start)) + \
-            (time.strftime('&ndash;%H:%M', time.gmtime(end)) if end else '') + ' UTC'
-        track = s['track'] + (' / ' + s['layout'] if s.get('layout') else '')
-        session = s.get('session', '') + (' (%s)' % part if part else '')
-        rows.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
-            when, html.escape(s.get('label', '')), html.escape(session), html.escape(track),
-            html.escape(', '.join(drivers)), link))
+    bodies = []
+    for group in index_groups():
+        rows = []
+        for start, end, s, x, part, drivers in group:
+            link = '<a href="%s/%s">%s</a> (%.0f MB)' % (html.escape(s['rel']), html.escape(x), html.escape(x),
+                                                        os.path.getsize(os.path.join(s['path'], x)) / 1e6)
+            session = s.get('session', '') + (' (%s)' % part if part else '')
+            rows.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
+                span_text(start, end), html.escape(s.get('label', '')), html.escape(session),
+                html.escape(track_text(s)), html.escape(', '.join(drivers)), link))
+        if len(group) == 1:
+            bodies.append('<tbody>%s</tbody>' % rows[0])
+            continue
+        s = group[0][2]
+        drivers = []
+        for r in reversed(group):                   # in the order they first drove
+            drivers += [d for d in r[5] if d not in drivers]
+        size = sum(os.path.getsize(os.path.join(r[2]['path'], r[3])) for r in group)
+        bodies.append(
+            '<tbody class="head"><tr class="head"><td>%s</td><td>%s</td><td>%s (%d files)</td><td>%s</td><td>%s</td>'
+            '<td><button type="button" aria-expanded="false">Show files</button> (%.0f MB)</td></tr></tbody>\n'
+            '<tbody class="members">%s</tbody>' % (
+                span_text(min(r[0] for r in group), max(r[1] or r[0] for r in group)),
+                html.escape(s.get('label', '')), html.escape(s.get('session', '')), len(group),
+                html.escape(track_text(s)), html.escape(', '.join(drivers)), size / 1e6, '\n'.join(rows)))
     page = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Server replays</title>
 <style>body{font:15px/1.45 system-ui,sans-serif;margin:2rem;background:#16181c;color:#e6e6e6}
 a{color:#7fb4ff}table{border-collapse:collapse;width:100%%}td,th{padding:.45rem .6rem;border-bottom:1px solid #333;
-text-align:left;vertical-align:top}th{color:#aaa;font-weight:600}p{color:#aaa;max-width:60rem}</style></head><body>
+text-align:left;vertical-align:top}th{color:#aaa;font-weight:600}p{color:#aaa;max-width:60rem}
+tr.head{background:#1f2329;cursor:pointer}tr.head td{font-weight:600}tr.head:hover{background:#262b33}
+tbody.members tr td:first-child{padding-left:1.6rem}
+button{display:none;font:inherit;color:#7fb4ff;background:none;border:1px solid #3a4250;border-radius:4px;
+padding:.1rem .5rem;cursor:pointer}.js button{display:inline}.js tbody.members:not(.open){display:none}</style>
+</head><body>
+<script>document.documentElement.className = 'js'</script>
 <h1>Server replays</h1>
 <p>Recorded by the server. Unzip a file into <code>Documents\\Assetto Corsa\\replay</code> and open it from
 Content Manager or the game. Newest first. Long sessions are split into one file per hour with a 30 s overlap;
 a last stretch under 10 minutes stays with the hour before it (hours when nobody drove are not listed, nor
-sessions shorter than 2 minutes). Every car shows
+sessions shorter than 2 minutes). Practice files of the same server and track are grouped: open a group to
+find your hour. Every car shows
 what the server receives: position, rotation, speed, gear, rpm, steering, throttle and brake lights. Drivers
 whose game sent replay detail (the "Replay detail" entry in the chat app's extras menu) also get their real
 suspension and wheels, pedals, tyre slip and dust, damage and dirt.</p>
-<table><tr><th>Time</th><th>Server</th><th>Session</th><th>Track</th><th>Drivers</th><th>File</th></tr>
+<table><thead><tr><th>Time</th><th>Server</th><th>Session</th><th>Track</th><th>Drivers</th><th>File</th></tr></thead>
 %s
-</table>%s</body></html>
-""" % ('\n'.join(rows), '' if rows else '<p>No replays yet.</p>')
+</table>%s
+<script>
+document.addEventListener('click', function (e) {
+  var head = e.target.closest('tr.head');
+  if (!head) return;
+  var members = head.parentNode.nextElementSibling, button = head.querySelector('button');
+  var open = members.classList.toggle('open');
+  button.setAttribute('aria-expanded', open);
+  button.textContent = open ? 'Hide files' : 'Show files';
+});
+</script></body></html>
+""" % ('\n'.join(bodies), '' if bodies else '<p>No replays yet.</p>')
     tmp = os.path.join(WEB, 'index.html.tmp')
     with open(tmp, 'w', encoding='utf8') as f:
         f.write(page)
