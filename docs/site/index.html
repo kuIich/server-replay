@@ -272,7 +272,7 @@ UPLOAD_URL = 'https://www.retroauto.club/replay-detail/&lt;server label&gt;'</co
         <tbody>
           <tr><td class="k">/opt/server-replay/</td><td class="w">The code; <code>VERSION</code> names the commit.</td></tr>
           <tr><td class="k">/etc/server-replay/&lt;label&gt;.env</td><td class="w">Which ACSM instance folder the recorder watches (<code>SERVER_00</code> is RAC1, <code>SERVER_04</code> RAC5, <code>SERVER_05</code> RAC6) and its options.</td></tr>
-          <tr><td class="k">/etc/systemd/system/rac-replay-recorder@.service</td><td class="w">One recorder per server label.</td></tr>
+          <tr><td class="k"><!--email_off-->/etc/systemd/system/rac-replay-recorder@.service<!--/email_off--></td><td class="w">One recorder per server label.</td></tr>
           <tr><td class="k">/etc/apache2/conf-available/rac-replay-detail.conf</td><td class="w">Passes <code>/replay-detail/&lt;label&gt;</code> on to that server's recorder.</td></tr>
           <tr><td class="k">/var/www/html/replay-detail/</td><td class="w">The CSP script as drivers' games download it.</td></tr>
           <tr><td class="k">/var/lib/server-replay/journals/</td><td class="w">Recordings, one folder per session.</td></tr>
