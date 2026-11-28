@@ -170,6 +170,44 @@ def safe(s):
     return re.sub(r'[^A-Za-z0-9._-]+', '-', s or '').strip('-') or 'x'
 
 
+def read_meta(folder):
+    try:
+        with open(os.path.join(folder, 'session.json'), encoding='utf8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def journal_folder(base, stamp, suffix, start, estimated):
+    """(folder, its session.json or {}) for a session starting at `start` (unix time; `estimated` when
+    ACSM sent no start time). A journal that has finished (finished_unix, set when its session ended) is
+    never reused: it may be queued for publishing. An unfinished one is resumed (the recorder was
+    restarted during the session): the one with this start, or, when this start or that journal's is
+    an estimate, one of the same track and session that started within two minutes. Otherwise a new
+    folder: <stamp><suffix>, or <stamp><suffix>-2 and so on if that one has finished."""
+    own = os.path.join(base, stamp + suffix)
+    folder, n = own, 2
+    while os.path.isdir(folder):
+        meta = read_meta(folder)
+        if 'finished_unix' not in meta:
+            return folder, meta
+        folder, n = '%s-%d' % (own, n), n + 1
+    free = folder
+    if os.path.isdir(base):
+        for other in sorted(os.listdir(base)):
+            if not re.fullmatch(r'\d{8}-\d{6}' + re.escape(suffix) + r'(-\d+)?', other):
+                continue
+            try:
+                t0 = calendar.timegm(time.strptime(other[:15], '%Y%m%d-%H%M%S'))
+            except ValueError:
+                continue
+            m = read_meta(os.path.join(base, other))
+            # journals from before 28 Nov 2026 say neither: taken as unfinished, start estimated
+            if abs(t0 - start) <= 120 and 'finished_unix' not in m and (estimated or m.get('start_estimated', True)):
+                return os.path.join(base, other), m
+    return free, {}
+
+
 class Recorder:
     def __init__(self, args):
         self.args = args
@@ -208,13 +246,17 @@ class Recorder:
         track, layout = info.get('Track', ''), info.get('TrackConfig', '')
         name = SESSION_NAMES.get(info.get('Type'), info.get('Name') or 'SESSION')
         start = parse_time(start_time)
-        if start is None:           # no start time in this message: derive from the elapsed time
+        estimated = start is None
+        if estimated:               # no start time in this message: derive from the elapsed time
             start = time.time() - float(info.get('ElapsedMilliseconds') or 0) / 1000.0
             key = (track, layout, name, info.get('CurrentSessionIndex'), round(start / 60.0))
         else:
             key = (track, layout, name, start_time)
-        if self.journal is not None and key[:3] == self.key[:3] and (
-                key == self.key or abs(start - self.journal.meta['start_unix']) < 90):
+        # The same session again: the same key, or a start near this one's where one of the two is an
+        # estimate. Two sessions with ACSM's own start times are never the same one.
+        if self.journal is not None and key[:3] == self.key[:3] and (key == self.key or (
+                (estimated or self.journal.meta.get('start_estimated')) and
+                abs(start - self.journal.meta['start_unix']) < 90)):
             if drivers is not None:
                 self.sync_drivers(drivers)
             return
@@ -222,25 +264,15 @@ class Recorder:
         self.close_session(finished=True)
         stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime(start))
         suffix = '_%s_%s' % (safe(track + ('-' + layout if layout else '')), name)
-        folder = os.path.join(self.args.journals, self.args.label, stamp + suffix)
-        # the start time is estimated when ACSM does not send one: after a restart, reuse the folder
-        # of the same session if its start is within two minutes
-        base = os.path.join(self.args.journals, self.args.label)
-        if not os.path.isdir(folder) and os.path.isdir(base):
-            for other in sorted(os.listdir(base)):
-                if other.endswith(suffix):
-                    try:
-                        t0 = calendar.timegm(time.strptime(other[:15], '%Y%m%d-%H%M%S'))
-                    except ValueError:
-                        continue
-                    if abs(t0 - start) <= 120:
-                        folder = os.path.join(base, other)
-                        break
+        folder, old = journal_folder(os.path.join(self.args.journals, self.args.label), stamp, suffix, start, estimated)
         resumed = os.path.isfile(os.path.join(folder, 'samples.bin'))
+        if resumed and estimated and not old.get('start_estimated', True):
+            start, estimated = old['start_unix'], False     # keep the start ACSM gave before the restart
         slots = entry_list(self.args.server_dir)
         cars = [dict(id=i, model=c['model'], skin=c['skin'], team=c['team'], nation='') for i, c in sorted(slots.items())]
         self.journal = JournalWriter(folder, track, layout, cars, session=name, is_race=info.get('Type') == 3,
-                                     start_unix=start, weather=info.get('WeatherGraphics', ''),
+                                     start_unix=start, start_estimated=estimated,
+                                     weather=info.get('WeatherGraphics', ''),
                                      server=info.get('ServerName', ''), label=self.args.label,
                                      feed='udp-capture' if self.capture else 'acsm-race-control', steer_unit='byte',
                                      **session_time(info, self.args.server_dir))
@@ -282,6 +314,8 @@ class Recorder:
             now = time.time()
             for car in list(self.connected):
                 j.event(now, 'disconnect', car)
+            j.meta['finished_unix'] = now       # never appended to again (journal_folder)
+            j.write_session()
         j.close()
         if self.raw:
             self.raw.close()

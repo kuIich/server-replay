@@ -100,13 +100,16 @@ def into_journal():
     assert events[3]['car'] == 0 and events[3]['driver'] == 'William Bay'
     assert rec.log_events['damage of a driver not connected once'] == 1
 
-    # the websocket's lap of the same lap gets its 3 cuts in the replay; another lap stays at 0
+    # the websocket's lap of the same lap gets its 3 cuts in the replay
     lap = dict(t=T + 0.6, type='lap', car=0, lap_ms=132948, cuts=0)
-    assert make_replay.lap_cuts(lap, events) == 3
-    assert make_replay.lap_cuts(dict(lap, lap_ms=90896), events) == 0
-    assert make_replay.lap_cuts(dict(lap, t=T + 30), events) == 0
-    assert make_replay.lap_cuts(dict(lap, cuts=1), events) == 1
-    print('ACSM LOG JOURNAL OK: events written, repeats and unknown drivers left out, cuts reach the laps')
+    laps = make_replay.car_laps
+    assert laps(events + [lap]) == [(T + 0.6, 132948, 3)], laps(events + [lap])
+    assert laps(events + [dict(lap, cuts=1)]) == [(T + 0.6, 132948, 1)]
+    # a lap only the log has (the websocket missed it) is added at the log's time + 0.5 s
+    assert laps(events) == [(T + 0.5, 132949, 3)]
+    assert laps(events + [dict(lap, lap_ms=90896)]) == [(T + 0.5, 132949, 3), (T + 0.6, 90896, 0)]
+    assert laps(events + [dict(lap, t=T + 30)]) == [(T + 0.5, 132949, 3), (T + 30, 132948, 0)]
+    print('ACSM LOG JOURNAL OK: events written, repeats and unknown drivers left out, cuts and missed laps reach the laps')
 
 
 if __name__ == '__main__':

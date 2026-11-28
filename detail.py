@@ -160,6 +160,12 @@ def load_detail(path):
                 for name in rows.dtype.names:
                     full[name] = rows[name]
                 rows = full
+            # The script (up to version 24 of 27 Nov 2026) keeps samples it has not sent yet when a new
+            # session starts and sends them with the new session's first ones: the session clock goes back
+            # within the upload. Only what comes after the last such step belongs to this upload's session.
+            back = np.nonzero(np.diff(rows['t'].astype('i8')) < 0)[0]
+            if len(back):
+                rows = rows[back[-1] + 1:]
             parts.setdefault(h['car'], []).append((received, h, rows))
     out = {}
     for car, uploads in parts.items():

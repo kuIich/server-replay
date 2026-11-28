@@ -184,7 +184,7 @@ footer { padding-block: 24px 50px; color: var(--muted); font-size: 13px; border-
         <div class="feed"><b>Detail uploads</b>HTTP uploads from the drivers' CSP script, passed on by Apache from <code>/replay-detail/&lt;server&gt;</code>.<span class="who">script drivers only</span></div>
       </div>
       <h3>Sessions</h3>
-      <p>A new journal folder starts with each session: practice, qualifying, each race. When ACSM ends a session the recorder closes the journal and starts the publisher. A session in which nobody drove leaves no journal behind. If the recorder restarts mid-session it picks the same journal up again and carries on.</p>
+      <p>A new journal folder starts with each session: practice, qualifying, each race. When ACSM ends a session the recorder closes the journal and starts the publisher. A session in which nobody drove leaves no journal behind. If the recorder restarts mid-session it picks the same journal up again and carries on. A journal whose session has ended is never added to again: a session that starts again straight away, a restarted race say, gets a journal of its own.</p>
       <h3>Which car a packet belongs to</h3>
       <p>Each game announces its car slot when it connects, and the recorder links the sender's address to that car. If it missed the announcement, it matches the packet's position against the positions ACSM reports.</p>
       <h3>Trusting uploads</h3>
@@ -228,6 +228,7 @@ UPLOAD_URL = 'https://www.retroauto.club/replay-detail/&lt;server label&gt;'</co
           <tr><td class="k">detail.bin</td><td class="w">The accepted uploads from drivers' CSP script, as received.</td></tr>
         </tbody>
       </table></div>
+      <p>Not everything collected reaches a replay yet. Of the events, the replays use connects and disconnects (who drove when) and laps with their cuts; splits, the session log's damage lines, tyre changes, pit status and push-to-pass are kept in the journal for later use. Damage and dirt in a replay come from the script's uploads (chapter 2). Of each 64-byte sample, everything but the reserved byte is used.</p>
       <p>An hour of race with 9 or 10 drivers comes to 50–90 MB of journal.</p>
     </section>
 
@@ -243,7 +244,8 @@ UPLOAD_URL = 'https://www.retroauto.club/replay-detail/&lt;server label&gt;'</co
           <tr><td class="k">Steering</td><td class="w">The network sends a steering byte in whole degrees and a front-wheel angle; both are decoded with the car's steering ratio.</td></tr>
           <tr><td class="k">Car geometry</td><td class="w">Wheel positions, tyre radius, steering ratio and wing count come from the car's <code>data.acd</code>. Without it a car gets generic wheels.</td></tr>
           <tr><td class="k">Detail</td><td class="w">For script drivers: real wheels and suspension, analog pedals, full steering, tyre load and slip, damage and dirt, matched to the server's clock per stint.</td></tr>
-          <tr><td class="k">Laps</td><td class="w">Laps from ACSM's live feed, each with its cuts from the session log; a cut lap counts as invalid. Lap marks appear on the replay timeline.</td></tr>
+          <tr><td class="k">Laps</td><td class="w">Laps from ACSM's live feed and its session log: the log gives each lap its cuts (a cut lap counts as invalid) and adds any lap the live feed missed. Lap marks appear on the replay timeline.</td></tr>
+          <tr><td class="k">Standings</td><td class="w">The leaderboard the replay shows. In a race it changes each time the leader starts a new lap, as in the game's own recordings, with a last update after the final laps so every finisher is counted. In practice and qualifying it is ordered by best lap, and a lap with cuts sets no time.</td></tr>
           <tr><td class="k">Time of day</td><td class="w">Each session opens at the server's sun angle and runs at the weather's time speed. Written both as AC's sun angle and in CSP's per-frame record, which is the one CSP shows.</td></tr>
           <tr><td class="k">CSP section</td><td class="w">Per-car records for every car (gear, throttle, clutch, extras), so apps read the same fields for every car in playback.</td></tr>
           <tr><td class="k">Splitting</td><td class="w">One file per hour, each running 30 s into the next. A last stretch under 10 minutes joins the hour before it, so a 60-minute qualifying with its final laps stays one file.</td></tr>
@@ -270,20 +272,21 @@ UPLOAD_URL = 'https://www.retroauto.club/replay-detail/&lt;server label&gt;'</co
       <div class="scroll"><table>
         <thead><tr><th>Path</th><th>What</th></tr></thead>
         <tbody>
-          <tr><td class="k">/opt/server-replay/</td><td class="w">The code; <code>VERSION</code> names the commit.</td></tr>
+          <tr><td class="k">/opt/server-replay</td><td class="w">The code: a link to the live release in <code>/opt/server-replay.releases/</code>; <code>VERSION</code> names the commit.</td></tr>
           <tr><td class="k">/etc/server-replay/&lt;label&gt;.env</td><td class="w">Which ACSM instance folder the recorder watches (<code>SERVER_00</code> is RAC1, <code>SERVER_04</code> RAC5, <code>SERVER_05</code> RAC6) and its options.</td></tr>
           <tr><td class="k"><!--email_off-->/etc/systemd/system/rac-replay-recorder@.service<!--/email_off--></td><td class="w">One recorder per server label.</td></tr>
           <tr><td class="k">/etc/apache2/conf-available/rac-replay-detail.conf</td><td class="w">Passes <code>/replay-detail/&lt;label&gt;</code> on to that server's recorder.</td></tr>
           <tr><td class="k">/var/www/html/replay-detail/</td><td class="w">The CSP script as drivers' games download it.</td></tr>
-          <tr><td class="k">/var/lib/server-replay/journals/</td><td class="w">Recordings, one folder per session.</td></tr>
+          <tr><td class="k">/var/lib/server-replay/journals/</td><td class="w">Recordings, one folder per session, each with a <code>publish.json</code> once the publisher has run.</td></tr>
           <tr><td class="k">/var/lib/server-replay/cars/</td><td class="w">Replay-only car data for cars the race servers carry without a <code>data.acd</code>. Never put these in the race servers' own content: a <code>data.acd</code> there turns on checksums for that car.</td></tr>
           <tr><td class="k">/var/www/html/media/replays/</td><td class="w">Published replays and the page.</td></tr>
         </tbody>
       </table></div>
       <h3>Deploying a change</h3>
-      <pre><code>deploy/push.sh                                        # backs up, then copies code and the CSP script
-systemctl restart rac-replay-recorder@RAC1            # only if recorder code changed; between sessions</code></pre>
-      <p>The converter and publisher pick up new code with the next session. To rebuild a finished session: <code>rac-replay-publish &lt;journal folder&gt; &lt;label&gt;</code>.</p>
+      <pre><code>deploy/push.sh                                        # the committed version: code, CSP script, these pages
+systemctl restart rac-replay-recorder@RAC1            # only if recorder code changed; between sessions
+deploy/rollback.sh                                    # back to the release before</code></pre>
+      <p>Each deploy goes into a release folder of its own and is checked there before the live link is switched to it, so a broken one changes nothing; the last four releases are kept. The converter and publisher pick up new code with the next session. To rebuild a finished session: <code>rac-replay-publish &lt;journal folder&gt; &lt;label&gt;</code>. A failed publish keeps the files published before; <code>rac-replay-publish --unpublished</code> lists the sessions whose publish failed or never ran.</p>
       <h3>Adding a server</h3>
       <ol>
         <li>An env file with its <code>SERVER_DIR</code> and a detail port, <code>1840N</code> for <code>SERVER_0N</code>.</li>
@@ -292,7 +295,7 @@ systemctl restart rac-replay-recorder@RAC1            # only if recorder code ch
         <li>Turn the script on in the server's events (chapter 2).</li>
       </ol>
       <h3>Tests</h3>
-      <p>Seven test files under <code>tests/</code> run on a PC with Python, numpy and websockets: the replay writer, the CSP script in LuaJIT, the offline test app, which uploads the recorder accepts, the replay page, how sessions are split, and the session log. For anything about how the game shows a replay, the real test is opening it in game on both an old (0.2.11) and a current CSP.</p>
+      <p>Ten test scripts under <code>tests/</code>, run together by <code>python tests/run_all.py</code> on Windows and Linux (Python with numpy and websockets; lupa for the two that run the CSP script in LuaJIT): the replay writer, the leaderboard, the CSP script, the offline test app, the recorder (uploads it accepts, which journal a session goes to), the replay page and failed republishes, how sessions are split, driver swaps, the session log, and the time of day. For anything about how the game shows a replay, the real test is opening it in game on both an old (0.2.11) and a current CSP.</p>
     </section>
 
     <section class="ch" id="cost">

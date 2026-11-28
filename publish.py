@@ -4,6 +4,7 @@
     publish.py <journal folder> <label> [--from <s>] [--to <s>]     convert, zip, publish, rebuild the index
     publish.py --prune                                             retention + rebuild the index
     publish.py --index                                             rebuild the index only
+    publish.py --unpublished                                       finished journals not published (publish.json)
 
 --from / --to as in make_replay.py (seconds from the session start, or unix times): a clip, published
 next to the full session without replacing it.
@@ -80,6 +81,7 @@ def publish(journal, label, t_from, t_to):
         parts = {}
     if not clip:
         parts = {k: v for k, v in parts.items() if '_clip_' in k}
+    staged = []                     # (zip under its .tmp name, final name, make_replay --info record)
     try:
         cmd = ['nice', sys.executable, os.path.join(HERE, 'make_replay.py'), journal, '--out', work, '--cars', CARS,
                '--info',
@@ -91,11 +93,9 @@ def publish(journal, label, t_from, t_to):
         r = subprocess.run(cmd, capture_output=True, text=True)
         print(r.stdout, end='')
         if r.returncode:
-            sys.exit('make_replay failed: %s' % (r.stderr.strip() or r.stdout.strip()))
-        if not clip:                # a re-run replaces the earlier full-session files
-            for f in os.listdir(out):
-                if f.endswith('.acreplay.zip') and '_clip_' not in f:
-                    os.remove(os.path.join(out, f))
+            raise RuntimeError('make_replay failed: %s' % (r.stderr.strip() or r.stdout.strip()))
+        # Every new file is zipped and checked under a .tmp name first; only then do they replace what was
+        # published, so a failure on the way (a full disk) leaves the earlier files as they were.
         for f in sorted(os.listdir(work)):
             if not f.endswith('.acreplay'):
                 continue
@@ -109,28 +109,99 @@ def publish(journal, label, t_from, t_to):
                                                                  MIN_PUBLISHED_SECONDS))
                 continue
             tmp = os.path.join(out, f + '.zip.tmp')
+            staged.append((tmp, f + '.zip', side))
             with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
                 z.write(os.path.join(work, f), f)
+            with zipfile.ZipFile(tmp) as z:
+                bad = z.testzip()
+                if bad is not None or z.getinfo(f).file_size != os.path.getsize(os.path.join(work, f)):
+                    raise RuntimeError('%s did not zip correctly' % f)
             os.chmod(tmp, 0o644)
-            os.replace(tmp, os.path.join(out, f + '.zip'))
             os.remove(os.path.join(work, f))
-            if side is not None:
-                parts[f + '.zip'] = side
-            print('published %s (%.1f MB)' % (os.path.join(out, f + '.zip'),
-                                              os.path.getsize(os.path.join(out, f + '.zip')) / 1e6))
+    except BaseException:
+        for tmp, _, _ in staged:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    new = {name for _, name, _ in staged}
+    for tmp, name, side in staged:
+        os.replace(tmp, os.path.join(out, name))
+        if side is not None:
+            parts[name] = side
+        print('published %s (%.1f MB)' % (os.path.join(out, name), os.path.getsize(os.path.join(out, name)) / 1e6))
+    if not clip:                    # a re-run replaces the earlier full-session files
+        for f in os.listdir(out):
+            if f.endswith('.acreplay.zip') and '_clip_' not in f and f not in new:
+                os.remove(os.path.join(out, f))
     if not any(x.endswith('.zip') for x in os.listdir(out)):
         shutil.rmtree(out, ignore_errors=True)      # nothing worth listing: leave no empty session behind
-        return
+        return []
     n = os.path.getsize(os.path.join(journal, 'samples.bin')) // RECORD.size
     info = dict(label=label, server=meta.get('server', ''), track=meta['track'], layout=meta.get('layout', ''),
                 session=meta.get('session', ''), start_unix=meta.get('start_unix'), drivers=drivers_of(journal),
                 samples=n, published_unix=time.time(),
                 parts={k: v for k, v in parts.items() if os.path.exists(os.path.join(out, k))})
-    with open(os.path.join(out, 'info.json'), 'w', encoding='utf8') as f:
-        json.dump(info, f, indent=1)
+    write_json(os.path.join(out, 'info.json'), info)
     os.chmod(out, 0o755)
+    return sorted(new)
+
+
+def write_json(path, value):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf8') as f:
+        json.dump(value, f, indent=1)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def version():
+    try:
+        with open(os.path.join(HERE, 'VERSION'), encoding='utf8') as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+def record_status(journal, label, clip, ok, files=(), error=''):
+    """publish.json in the journal folder: how its last full publish went (clips are not recorded), so a
+    failed one can be found (--unpublished) and run again before the journal is pruned."""
+    if clip:
+        return
+    try:
+        write_json(os.path.join(journal, 'publish.json'), dict(
+            ok=ok, label=label, unix=time.time(), version=version(), files=list(files), error=error[-2000:]))
+    except OSError as e:
+        print('cannot write publish.json: %s' % e)
+
+
+def unpublished():
+    """Finished journals whose last publish failed or that were never published: (folder, label, why)."""
+    found = []
+    if not os.path.isdir(JOURNALS):
+        return found
+    for label in sorted(os.listdir(JOURNALS)):
+        base = os.path.join(JOURNALS, label)
+        for name in sorted(os.listdir(base)) if os.path.isdir(base) else ():
+            p = os.path.join(base, name)
+            try:
+                with open(os.path.join(p, 'session.json'), encoding='utf8') as f:
+                    meta = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if 'finished_unix' not in meta:
+                continue                # still recording, or from before finished_unix existed
+            try:
+                with open(os.path.join(p, 'publish.json'), encoding='utf8') as f:
+                    status = json.load(f)
+            except (OSError, ValueError):
+                status = None
+            if status is None:
+                found.append((p, label, 'never published'))
+            elif not status.get('ok'):
+                found.append((p, label, 'failed: %s' % status.get('error', '')[:200]))
+    return found
 
 
 def sessions():
@@ -288,6 +359,8 @@ document.addEventListener('click', function (e) {
 
 def prune():
     cutoff = time.time() - KEEP_JOURNAL_DAYS * 86400
+    for p, label, why in unpublished():
+        print('WARNING: %s is not published (%s); retry: rac-replay-publish %s %s' % (p, why, p, label))
     if os.path.isdir(JOURNALS):
         for label in os.listdir(JOURNALS):
             for name in os.listdir(os.path.join(JOURNALS, label)):
@@ -318,8 +391,14 @@ def main():
     p.add_argument('--to', dest='t_to', type=float)
     p.add_argument('--prune', action='store_true')
     p.add_argument('--index', action='store_true')
+    p.add_argument('--unpublished', action='store_true', help='list finished journals not (successfully) published')
     args = p.parse_args()
+    if args.unpublished:
+        for folder, label, why in unpublished():
+            print('%s %s  %s' % (label, folder, why))
+        return
     os.makedirs(STATE, exist_ok=True)
+    failed = None
     with open(os.path.join(STATE, 'publish.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)        # one conversion at a time
         if args.prune:
@@ -327,8 +406,16 @@ def main():
         elif not args.index:
             if not (args.journal and args.label):
                 p.error('journal folder and label are required')
-            publish(args.journal, args.label, args.t_from, args.t_to)
+            clip = args.t_from is not None or args.t_to is not None
+            try:
+                files = publish(args.journal, args.label, args.t_from, args.t_to)
+                record_status(args.journal, args.label, clip, True, files)
+            except Exception as e:
+                failed = '%s: %s' % (type(e).__name__, e)
+                record_status(args.journal, args.label, clip, False, error=failed)
         build_index()
+    if failed:
+        sys.exit('publish failed, the files published before are kept: %s' % failed)
 
 
 if __name__ == '__main__':

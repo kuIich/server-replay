@@ -192,15 +192,51 @@ def phase_flag(t, status, phase, bit):
     return out
 
 
-def lap_cuts(lap, events):
-    """Cuts of a lap event. The websocket's laps carry none (recorder.py); ACSM's session log has the same
-    lap with its cuts (a lap_log event: whole-second time, same lap time give or take a millisecond)."""
-    if lap.get('cuts'):
-        return int(lap['cuts'])
+def car_laps(events):
+    """A car's laps as (t, lap ms, cuts), oldest first, from both feeds. The websocket's laps (recorder.py)
+    carry an exact time but no cuts, and when NumLaps went up by more than one between two looks only the
+    last of them; ACSM's session log has every lap with its cuts, at whole seconds (truncated: on 27 Nov
+    2026 the websocket's time was 0.03-1.0 s after the log's). A log lap is the same lap as a websocket
+    one within 5 s and 2 ms; it gives that lap its cuts. A log lap the websocket does not have is added,
+    at the log's time + 0.5 s."""
+    logs = [e for e in events if e['type'] == 'lap_log' and e.get('lap_ms', 0) > 0]
+    used, out = set(), []
     for e in events:
-        if e['type'] == 'lap_log' and abs(e['t'] - lap['t']) <= 5 and abs(e.get('lap_ms', -9) - lap['lap_ms']) <= 2:
-            return int(e.get('cuts', 0))
-    return 0
+        if e['type'] != 'lap' or e.get('lap_ms', 0) <= 0:
+            continue
+        cuts = int(e.get('cuts') or 0)
+        for k, x in enumerate(logs):
+            if k not in used and abs(x['t'] - e['t']) <= 5 and abs(x['lap_ms'] - e['lap_ms']) <= 2:
+                used.add(k)
+                cuts = cuts or int(x.get('cuts', 0))
+                break
+        out.append((e['t'], e['lap_ms'], cuts))
+    out += [(x['t'] + 0.5, x['lap_ms'], int(x.get('cuts', 0))) for k, x in enumerate(logs) if k not in used]
+    return sorted(out)
+
+
+DETAIL_MARGIN_S = 600.0     # own-car detail received this long before or after a file is prepared with it
+
+
+def detail_window(d, a, b):
+    """One car's detail (detail.load_detail) cut to the uploads received from unix time a to b. Each
+    file of a long session needs only its own stretch: preparing all of it for every hourly file made
+    the time and memory grow with the session's length (28 Nov 2026: 1.3 GB for one hour with 12 cars
+    in 10-minute files). The clock is tied to the server's one upload at a time, so a margin of a few
+    minutes gives the same result."""
+    keep = (d['received'] >= a) & (d['received'] <= b)
+    if keep.all():
+        return d
+    ups = (d['anchor_received'] >= a) & (d['anchor_received'] <= b)
+    out = {}
+    for k, v in d.items():
+        if k.startswith('anchor_'):
+            out[k] = v[ups]
+        elif isinstance(v, np.ndarray) and len(v) == len(keep):
+            out[k] = v[keep]
+        else:
+            out[k] = v
+    return out
 
 
 MIN_CREW_S = 60.0   # a driver in a car for less of a file than this is left out of its name (the 30 s overlap)
@@ -285,9 +321,10 @@ def build_cars(meta, events, samples, cars_dir, t_from, t_to, log=print, detail=
                                extra_d=phase_flag(t, s['status'], 0, 26))
             if detail and cid in detail:
                 order = np.argsort(t, kind='stable')
-                car_detail = prepare_detail(detail[cid], t[order], s['pos'][order].astype('f8'),
+                mine_detail = detail_window(detail[cid], t_from - DETAIL_MARGIN_S, t_to + DETAIL_MARGIN_S)
+                car_detail = prepare_detail(mine_detail, t[order], s['pos'][order].astype('f8'),
                                             s['vel'][order].astype('f8'), log, 'car %d ' % cid)
-        laps = [(e['t'], e['lap_ms'], lap_cuts(e, mine)) for e in mine if e['type'] == 'lap' and e.get('lap_ms', 0) > 0]
+        laps = car_laps(mine)
         car = ar.Car(entry['model'], entry.get('skin', ''), crew_name(crew), who.get('nation', entry.get('nation', '')),
                      who.get('team', entry.get('team', '')), samples=car_samples, laps=laps,
                      absent=[(a, b) for a, b in absent if b > t_from - margin and a < t_to + margin],
@@ -372,6 +409,7 @@ def main(argv=None):
     os.makedirs(args.out, exist_ok=True)
     dt = args.interval_ms / 1000.0
     for a, b in stretches(t_from, t_to, step, args.overlap_s, args.merge_tail_minutes * 60.0):
+        cars = summary = seen = None    # the previous file's cars go before this file's are built
         cars = build_cars(meta, events, samples, args.cars, a, b, detail=detail)
         # Only cars that were driven in this stretch, the earliest first: the game opens a replay on its
         # first car, and an entry-list slot nobody used would leave it looking at an empty car.

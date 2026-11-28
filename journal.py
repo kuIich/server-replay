@@ -8,6 +8,8 @@ session.json   one JSON object, written when recording starts (rewrite it if mor
     track, layout
     session      name such as "RACE"; is_race true/false (decides how standings are sorted)
     start_unix   unix time of the session start (lights out for a race); only a reference point
+    start_estimated  true when ACSM sent no start time and the recorder worked it out (optional)
+    finished_unix    when the session ended; the recorder never appends to a finished journal (optional)
     weather      the server's weather GRAPHICS string, copied as is (optional)
     sun_angle    degrees at start_unix on AC's scale, 0 = 13:00, 16 per hour (optional). The recorder
                  takes the server's SUN_ANGLE, which is the time of day when each session opens (a race
@@ -30,7 +32,8 @@ events.jsonl   one JSON object per line, appended as things happen, "t" is unix 
     {"t": .., "type": "tyres",   "car": 3, "compound": "SV"}
     {"t": .., "type": "pit",     "car": 3, "in_pit": true}
     {"t": .., "type": "p2p",     "car": 3, "left": 4, "active": false}
-  make_replay.py takes a lap's cuts from the lap_log event of the same lap when the lap event has none.
+  make_replay.py (car_laps) takes a lap's cuts from the lap_log event of the same lap, and adds lap_log laps
+  the websocket missed.
 
 samples.bin    fixed 64-byte little-endian records, appended in arrival order, all cars mixed:
     f64 t          unix time in seconds when the update was received

@@ -402,11 +402,28 @@ def _lstr(text):
 
 def _standings(cars, t0, t_end, is_race):
     """Leaderboard snapshots for the stretch written. Returns (times, groups): groups[i] is in force from
-    times[i]; times[0] is -inf."""
-    events = sorted((t, ms, i) for i, c in enumerate(cars) for t, ms in c.laps if t <= t_end)
+    times[i]; times[0] is -inf and holds every lap from before the stretch.
+
+    A race gets a snapshot each time the leader starts a new lap (as the game's own race recordings do)
+    and a last one after the last lap in the stretch, so the cars that finish after the leader are
+    counted. Otherwise a snapshot at every lap, ordered by best time; a lap with cuts sets no best time."""
+    events = sorted((t, ms, cuts, i) for i, c in enumerate(cars) for (t, ms), cuts in zip(c.laps, c.lap_cuts)
+                    if t <= t_end)
     laps = [0] * len(cars)
     total = [0.0] * len(cars)
     best = [0.0] * len(cars)
+    leader = [0]
+
+    def count(ms, cuts, i):
+        """Adds a lap; True if it is the leader's (a lap number no car had reached)."""
+        laps[i] += 1
+        total[i] += ms
+        if not cuts:
+            best[i] = ms if best[i] <= 0 else min(best[i], ms)
+        if laps[i] > leader[0]:
+            leader[0] = laps[i]
+            return True
+        return False
 
     def snapshot():
         if is_race:
@@ -418,20 +435,22 @@ def _standings(cars, t0, t_end, is_race):
             g[row] = (i, -1.0 if is_race else best[i], 1 if is_race else 0, laps[i], total[i] if is_race else -1.0)
         return g
 
+    k = 0
+    while k < len(events) and events[k][0] <= t0:
+        count(*events[k][1:])
+        k += 1
     times, groups = [-np.inf], [snapshot()]
-    leader = 0
-    for t, ms, i in events:
-        laps[i] += 1
-        total[i] += ms
-        best[i] = ms if best[i] <= 0 else min(best[i], ms)
-        if is_race and laps[i] <= leader:
-            continue
-        leader = max(leader, laps[i])
-        if t <= t0:
-            groups[0] = snapshot()
-        else:
+    unsaved = None                  # time of the last lap not in a snapshot yet
+    for t, ms, cuts, i in events[k:]:
+        if count(ms, cuts, i) or not is_race:
             times.append(t)
             groups.append(snapshot())
+            unsaved = None
+        else:
+            unsaved = t
+    if unsaved is not None:
+        times.append(unsaved)
+        groups.append(snapshot())
     return np.array(times), groups
 
 
@@ -590,7 +609,8 @@ def _body_frames(car, geo, T, dt, state, stale_s, max_gap_s):
         lm = np.array([b for _, b in car.laps], dtype='f8')
         done = np.searchsorted(lt, T, side='right')
         since = np.where(done > 0, lt[np.clip(done - 1, 0, None)], t[0])
-        best = np.minimum.accumulate(lm)
+        best = np.minimum.accumulate(np.where(np.array(car.lap_cuts) == 0, lm, np.inf))   # cut laps set no best
+        best = np.where(np.isfinite(best), best, 0)
         out['lastLap'] = np.where(done > 0, lm[np.clip(done - 1, 0, None)], 0)
         out['bestLap'] = np.where(done > 0, best[np.clip(done - 1, 0, None)], 0)
         out['lap'] = np.clip(done, 0, 255)

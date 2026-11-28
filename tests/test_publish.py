@@ -173,6 +173,64 @@ def short_files():
         publish.subprocess.run = real_run
     print('PUBLISH SHORT OK: under %d s not published, clips always, no empty folder left' % publish.MIN_PUBLISHED_SECONDS)
 
+    # A republish that fails part way keeps what was published before.
+    two = fake_run([(utc('2026-11-24 10:00'), 1800), (utc('2026-11-24 10:30'), 1800)])
+    real_zip, real_json = publish.zipfile.ZipFile, publish.write_json
+    try:
+        publish.subprocess.run = two
+        publish.publish(journal, 'RAC9', None, None)
+        before = {f: open(os.path.join(out, f), 'rb').read() for f in os.listdir(out)}
+        assert sorted(before) == ['RAC9_PRACTICE_track_0.acreplay.zip', 'RAC9_PRACTICE_track_1.acreplay.zip',
+                                  'RAC9_PRACTICE_track_clip_0.acreplay.zip', 'info.json'], sorted(before)
+
+        class FullDisk(real_zip):                   # the second file cannot be written
+            def write(self, path, *a, **kw):
+                if path.endswith('_1.acreplay'):
+                    raise OSError(28, 'No space left on device')
+                return super().write(path, *a, **kw)
+        publish.zipfile.ZipFile = FullDisk
+        try:
+            publish.publish(journal, 'RAC9', None, None)
+            raise AssertionError('the failure was not raised')
+        except OSError:
+            pass
+        publish.zipfile.ZipFile = real_zip
+        after = {f: open(os.path.join(out, f), 'rb').read() for f in os.listdir(out)}
+        assert after == before, sorted(after)                       # nothing lost, no .tmp left behind
+
+        def broken(path, value):                    # the metadata cannot be written
+            raise OSError(28, 'No space left on device')
+        publish.write_json = broken
+        publish.subprocess.run = fake_run([(utc('2026-11-24 10:00'), 3600)])
+        try:
+            publish.publish(journal, 'RAC9', None, None)
+            raise AssertionError('the failure was not raised')
+        except OSError:
+            pass
+        publish.write_json = real_json
+        files = sorted(os.listdir(out))
+        assert files == ['RAC9_PRACTICE_track_0.acreplay.zip', 'RAC9_PRACTICE_track_clip_0.acreplay.zip',
+                         'info.json'], files                        # the new file in place, the old info kept
+        json.load(open(os.path.join(out, 'info.json')))
+
+        # publish.json in the journal: how the last full publish went, for --unpublished
+        meta = json.load(open(os.path.join(journal, 'session.json')))
+        json.dump(dict(meta, finished_unix=1), open(os.path.join(journal, 'session.json'), 'w'))
+        publish.JOURNALS = tempfile.mkdtemp()
+        os.makedirs(os.path.join(publish.JOURNALS, 'RAC9'))
+        moved = os.path.join(publish.JOURNALS, 'RAC9', os.path.basename(journal))
+        os.rename(journal, moved)
+        journal = moved
+        assert [(l, w) for _, l, w in publish.unpublished()] == [('RAC9', 'never published')]
+        publish.record_status(journal, 'RAC9', False, False, error='OSError: disk full')
+        assert publish.unpublished()[0][2] == 'failed: OSError: disk full'
+        publish.record_status(journal, 'RAC9', True, False, error='a clip is not recorded')
+        publish.record_status(journal, 'RAC9', False, True, ['x.zip'])
+        assert publish.unpublished() == []
+    finally:
+        publish.subprocess.run, publish.zipfile.ZipFile, publish.write_json = real_run, real_zip, real_json
+    print('PUBLISH FAILURES OK: a failed zip or metadata write keeps the published files; publish.json records it')
+
 
 if __name__ == '__main__':
     main()

@@ -1,6 +1,8 @@
 """Dry run of the offline test app (client/RacDetailTest) in LuaJIT with a stand-in for the game's API:
 does it load the real script from <AC folder>/server-replay/client, write a detail.bin the converter can
-read, and a raw csv? Assumes this project sits in the Assetto Corsa folder as server-replay/.
+read, and a raw csv? Here the AC folder is a temporary one holding a copy of client/, and the app's
+Windows paths (backslashes) are turned into ones this system
+opens, so the test runs from any checkout, on Windows and Linux.
 
     python tests/test_test_app.py        (needs numpy and lupa)
 """
@@ -10,7 +12,8 @@ import sys
 import tempfile
 
 PROJECT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-ROOT = os.path.dirname(PROJECT)
+ROOT = tempfile.mkdtemp()
+shutil.copytree(os.path.join(PROJECT, 'client'), os.path.join(ROOT, 'server-replay', 'client'))
 sys.path.insert(0, PROJECT)
 from lupa.luajit21 import LuaRuntime
 import detail
@@ -20,8 +23,12 @@ lua = LuaRuntime(unpack_returned_tuples=True, encoding=None)
 g = lua.globals()
 g.DOCS = docs.encode()
 g.ROOT = ROOT.encode()
-g.py_mkdir = lambda p: os.makedirs(p.decode(), exist_ok=True)
+g.py_mkdir = lambda p: os.makedirs(p.decode().replace('\\', '/'), exist_ok=True)
 lua.execute(b'''
+  local function here(p) return (p:gsub('\\\\', '/')) end      -- the app writes Windows paths
+  local open, load = io.open, loadfile
+  io.open = function(p, ...) return open(here(p), ...) end
+  loadfile = function(p, ...) return load(here(p), ...) end
   store = {}
   sim = { isOnlineRace = true, isReplayActive = false, currentSessionTime = 0, currentSessionIndex = 1, time = 0 }
   local function v(x, y, z) return { x = x, y = y, z = z } end
@@ -71,4 +78,5 @@ ex = [f for f in files if f.startswith('online_extras')]
 print('extras file:', ex, open(os.path.join(out, ex[0])).read().strip() if ex else None, '| window:', g.shown.decode().split('|')[2])
 assert ex and 'present' in g.shown.decode()
 shutil.rmtree(docs)
+shutil.rmtree(ROOT)
 print('APP DRY RUN OK')
