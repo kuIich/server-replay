@@ -33,13 +33,13 @@ git archive --format=tar "$COMMIT" -- ':(glob)*.py' tools client/rac_replay_deta
 ssh -i "$KEY" "$HOST" "set -e
   R=/opt/server-replay.releases
   new=\$R/$STAMP-$VERSION
+  trap 'rm -rf \$new; echo \"deploy failed: nothing was changed\" >&2' EXIT     # until the switch
   mkdir -p \$new
   tar xf - --no-same-owner -C \$new
   echo '$VERSION' > \$new/VERSION
   if ! (cd \$new && python3 -c 'import acreplay, acsm_log, cardata, detail, journal, make_replay, publish, recorder' &&
         python3 -m compileall -q . >/dev/null); then
-    rm -rf \$new
-    echo 'the release does not import or compile: nothing was changed' >&2
+    echo 'the release does not import or compile' >&2
     exit 1
   fi
   if [ -d /opt/server-replay ] && [ ! -L /opt/server-replay ]; then     # once: the folder becomes a link
@@ -49,6 +49,7 @@ ssh -i "$KEY" "$HOST" "set -e
   readlink /opt/server-replay > \$new/PREVIOUS
   ln -sfn \$new /opt/server-replay.switch
   mv -T /opt/server-replay.switch /opt/server-replay
+  trap - EXIT
   install -d -m 755 /var/www/html/replay-detail /var/www/html/media/replay-docs
   install -m 644 \$new/client/rac_replay_detail.lua /var/www/html/replay-detail/rac_replay_detail.lua
   install -m 644 \$new/docs/site/*.html /var/www/html/media/replay-docs/
