@@ -1,0 +1,405 @@
+"""Checks of the spectator package's own parts: the packet filter built without tcpdump, the small WebSocket
+client, finding the servers of an ACSM folder, and the mirror following a journal that is being written.
+Standard library only (the mirror test joins as a game would, over local sockets)."""
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import time
+import types
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import journal  # noqa: E402
+import miniws  # noqa: E402
+import mirror  # noqa: E402
+
+# `tcpdump -i eth0 -dd "udp dst port 9600"` on the race server (tcpdump 4.99, 30 Nov 2026)
+TCPDUMP_9600 = [(0x28, 0, 0, 0x0000000c), (0x15, 0, 4, 0x000086dd), (0x30, 0, 0, 0x00000014),
+                (0x15, 0, 11, 0x00000011), (0x28, 0, 0, 0x00000038), (0x15, 8, 9, 0x00002580),
+                (0x15, 0, 8, 0x00000800), (0x30, 0, 0, 0x00000017), (0x15, 0, 6, 0x00000011),
+                (0x28, 0, 0, 0x00000014), (0x45, 4, 0, 0x00001fff), (0xb1, 0, 0, 0x0000000e),
+                (0x48, 0, 0, 0x00000010), (0x15, 0, 1, 0x00002580), (0x6, 0, 0, 0x00040000), (0x6, 0, 0, 0x00000000)]
+
+
+def test_filter():
+    try:
+        import recorder
+    except ImportError as e:        # fcntl-free, but needs a POSIX-only module somewhere: say so
+        print('filter: skipped (%s)' % e)
+        return
+    assert recorder.udp_port_filter(9600) == TCPDUMP_9600
+    assert recorder.udp_port_filter(9601) != TCPDUMP_9600
+    print('filter: the built-in packet filter equals tcpdump\'s')
+
+    # A driver's hello (0x4E + car id, 2 bytes) as it comes off the wire: Ethernet has padded the frame to 60
+    # bytes. It names the car at once; the updates that follow are that car's, with no position matching.
+    def frame_of(payload, sport, dport=9600, pad=True):
+        udp_part = struct.pack('>HHHH', sport, dport, 8 + len(payload), 0) + payload
+        ip = bytes([0x45, 0]) + struct.pack('>H', 20 + len(udp_part)) + bytes(5) + bytes([17]) + bytes(2) + \
+            bytes([10, 0, 0, 7]) + bytes([10, 0, 0, 1])
+        raw = bytes(12) + b'\x08\x00' + ip + udp_part
+        return raw + bytes(max(0, 60 - len(raw))) if pad else raw
+
+    class Wire:
+        def __init__(self, frames):
+            self.frames = list(frames)
+
+        def recv(self, n):
+            if not self.frames:
+                raise BlockingIOError()
+            return self.frames.pop(0)
+
+    update = recorder.CAR_UPDATE.pack(0x46, 1, 5000, 10.0, 2.0, 3.0, 0.1, 0.0, 0.0, 20.0, 0.0, 0.0, 100, 100, 100, 100,
+                                      127, 127, 3000, 3, 0, 0, 128) + struct.pack('<f', 0.5)
+    rec = recorder.Recorder(types.SimpleNamespace(server_dir=None))
+    rec.udp_port = 9600
+    written = []
+    rec.write_update = lambda t, car, v: written.append((car, v[3:6]))
+    rec.schedule_refresh = lambda: None         # (asks ACSM who is where, for the driver without a hello)
+    rec.capture = Wire([frame_of(bytes([0x4E, 7]), 4000), frame_of(update, 4000),
+                        frame_of(update, 4001),                         # another driver, no hello seen: held
+                        frame_of(bytes([0x4E, 9]), 4002, dport=9601),   # another server's port: not ours
+                        frame_of(bytes([0x4E, 3, 0, 0]), 4003)])        # 4 bytes of payload: not a hello
+    rec.on_packets()
+    assert len(frame_of(bytes([0x4E, 7]), 4000)) == 60
+    assert rec.addr_car == {('10.0.0.7', 4000): 7}, rec.addr_car
+    assert written == [(7, (10.0, 2.0, 3.0))], written
+    assert len(rec.pending[('10.0.0.7', 4001)]) == 1
+    print('hello: a padded 2-byte hello names the car; its updates are written at once')
+
+
+def frame(opcode, payload, fin=True):
+    head = bytes([(0x80 if fin else 0) | opcode])
+    n = len(payload)
+    if n < 126:
+        head += bytes([n])
+    elif n < 65536:
+        head += bytes([126]) + struct.pack('>H', n)
+    else:
+        head += bytes([127]) + struct.pack('>Q', n)
+    return head + payload
+
+
+async def ws_server(reader, writer):
+    head = await reader.readuntil(b'\r\n\r\n')
+    key = [l.split(b':', 1)[1].strip() for l in head.split(b'\r\n') if l.lower().startswith(b'sec-websocket-key')][0]
+    accept = base64.b64encode(hashlib.sha1(key + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+    writer.write(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                 b'Sec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
+    big = json.dumps(dict(EventType=200, pad='x' * 200000)).encode()
+    writer.write(frame(1, b'{"a": 1}'))
+    writer.write(frame(9, b'ping'))                                 # must be answered, not delivered
+    writer.write(frame(1, big[:70000], fin=False) + frame(0, big[70000:]))     # fragmented, 64-bit-free length
+    writer.write(frame(1, big))                                     # one frame over 65535 bytes
+    writer.write(frame(2, b'\x00\x01'))
+    await writer.drain()
+    pong = await reader.readexactly(2 + 4 + 4)                      # masked pong with the ping's payload
+    assert pong[0] == 0x8A and pong[1] == 0x84
+    mask = pong[2:6]
+    assert bytes(b ^ mask[i & 3] for i, b in enumerate(pong[6:])) == b'ping'
+    writer.write(frame(8, struct.pack('>H', 1000)))
+    await writer.drain()
+    writer.close()
+
+
+async def check_miniws():
+    server = await asyncio.start_server(ws_server, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    got = []
+    async with miniws.connect('ws://127.0.0.1:%d/api/race-control' % port, max_size=None, ping_interval=None) as ws:
+        async for message in ws:
+            got.append(message)
+    server.close()
+    assert got[0] == '{"a": 1}'
+    assert len(got) == 4 and json.loads(got[1])['EventType'] == 200 and got[1] == got[2]
+    assert got[3] == b'\x00\x01'
+    try:
+        async with miniws.connect('ws://127.0.0.1:%d/' % port, open_timeout=2):
+            raise AssertionError('connected to a closed port')
+    except (OSError, asyncio.TimeoutError):
+        pass
+    print('miniws: text, fragmented, large and binary messages; ping answered; close ends the loop')
+
+
+def test_discovery():
+    try:
+        import spectator
+    except ImportError as e:
+        print('discovery: skipped (%s; the spectator runs on Linux)' % e)
+        return
+    tmp = tempfile.mkdtemp()
+    try:
+        def make(d, udp, name):
+            os.makedirs(os.path.join(d, 'assetto', 'cfg'))
+            with open(os.path.join(d, 'config.yml'), 'w') as f:
+                f.write('http:\n  hostname: 127.0.0.1:1234\n')
+            with open(os.path.join(d, 'assetto', 'cfg', 'server_cfg.ini'), 'w') as f:
+                f.write('[SERVER]\nNAME=%s\nUDP_PORT=%d\nHTTP_PORT=%d\n' % (name, udp, udp - 500))
+        multi = os.path.join(tmp, 'multi')
+        for n in range(3):
+            make(os.path.join(multi, 'servers', 'SERVER_%02d' % n), 9600 + n, 'S%d' % n)
+        os.makedirs(os.path.join(multi, 'servers', 'SERVER_09'))                # no config: not a server
+        single = os.path.join(tmp, 'single')
+        make(single, 9600, 'only')
+        inside = os.path.join(multi, 'plugins', 'rac-spectator')
+        os.makedirs(inside)
+        assert spectator.find_acsm(inside) == multi
+        assert [os.path.basename(d) for d in spectator.server_dirs(multi)] == ['SERVER_00', 'SERVER_01', 'SERVER_02']
+        assert spectator.server_dirs(single) == [single]
+        assert spectator.find_acsm(os.path.join(single, 'assetto')) == single
+        assert spectator.server_cfg(single)['NAME'] == 'only'
+        assert spectator.find_acsm(tmp) is None
+        # the journal the recorder is given: made with the fields the recorder passes (one is called `server`),
+        # and it hands on what it writes, in the order of journal.RECORD
+        got = []
+        owner = types.SimpleNamespace(mirror=types.SimpleNamespace(
+            push_event=lambda folder, e: got.append(e), push_sample=lambda folder, r: got.append(r)))
+        j = spectator.DirectJournal(owner, os.path.join(tmp, 'j'), 'track', '', [dict(id=0, model='m', skin='s')],
+                                    session='RACE', is_race=True, start_unix=1.0, server='Name', label='x')
+        j.event(5.0, 'connect', 0, driver='A', nation='')
+        j.sample(6.0, 0, (1.0, 2.0, 3.0), (0.1, 0.2, 0.3), (4.0, 5.0, 6.0), 3000, 3, steer=120, gas=200, status=16,
+                 client_ts=777, wheel_angle=130)
+        j.close()
+        assert got[0] == dict(t=5.0, type='connect', car=0, driver='A', nation='')
+        with open(os.path.join(tmp, 'j', 'samples.bin'), 'rb') as f:
+            stored = journal.RECORD.unpack(f.read())
+        assert len(got[1]) == len(stored) and all(abs(a - b) < 1e-6 for a, b in zip(got[1], stored)), (got[1], stored)
+        assert spectator.clean_delay('2.5') == 2.5 and spectator.clean_delay('-1') == 0.0
+        assert spectator.clean_delay('x', 3.0) == 3.0 and spectator.clean_delay('1e9') == spectator.MAX_DELAY_S
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print('discovery: multiserver and single-server ACSM folders found from a folder inside them')
+
+
+# ---- the mirror, joined the way a game joins -------------------------------------------------------
+def s8(t):
+    b = t.encode()
+    return bytes([len(b)]) + b
+
+
+async def join(port, name='Tester'):
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+    hello = bytes([0x3D]) + struct.pack('<H', 202) + s8('7656') + bytes([len(name)]) + name.encode('utf-32-le') + \
+        s8('') + s8('') + s8('car_a') + s8('')
+    writer.write(struct.pack('<H', len(hello)) + hello)
+
+    async def packet():
+        n = struct.unpack('<H', await reader.readexactly(2))[0]
+        return await reader.readexactly(n)
+    return reader, writer, packet
+
+
+class Udp(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.got = []
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        self.got.append(data)
+        if data[0] == 0xF9:                                         # ping -> pong with our clock
+            self.transport.sendto(struct.pack('<BII', 0xF8, struct.unpack_from('<I', data, 1)[0], 5000))
+
+
+async def check_mirror():
+    tmp = tempfile.mkdtemp()
+    try:
+        base = os.path.join(tmp, 'server1')
+        now = time.time()
+        folder = os.path.join(base, time.strftime('%Y%m%d-%H%M%S', time.gmtime(now)) + '_track_RACE')
+        cars = [dict(id=i, model='car_a' if i < 2 else 'car_b', skin='s%d' % i, team='', nation='') for i in range(4)]
+        w = journal.JournalWriter(folder, 'track', 'layout', cars, session='RACE', is_race=True, start_unix=now + 30)
+        w.event(now - 5, 'connect', 0, driver='Alice', nation='')
+        w.event(now - 5, 'connect', 2, driver='Bob', nation='')
+        w.flush()
+        args = types.SimpleNamespace(live=base, journal=None, delay=0.3, label='T', info_url=None, port=0, http_port=0,
+                                     bind='127.0.0.1', max_viewers=1, start_at=0.0, session_as=None)
+        m = mirror.Mirror(args)
+        tcp = await asyncio.start_server(m.on_tcp, '127.0.0.1', 0)
+        args.port = tcp.sockets[0].getsockname()[1]
+        loop = asyncio.get_running_loop()
+        await loop.create_datagram_endpoint(lambda: mirror.UdpSide(m), local_addr=('127.0.0.1', args.port))
+        pump = asyncio.ensure_future(m.pump())
+        await asyncio.sleep(1.5)                                    # the first scan finds the journal
+        assert m.journal is not None and m.count == 4
+
+        reader, writer, packet = await join(args.port)
+        ok = await asyncio.wait_for(packet(), 3)
+        assert ok[0] == 0x3E
+        # the viewer stands in slot 1 (the lowest without a driver) and is told the session is running
+        assert m.viewers[0].car == 1 and m.viewers[0].extra == 4
+        writer.write(struct.pack('<HBB', 2, 0x3F, 0))
+        cl = await asyncio.wait_for(packet(), 3)
+        assert cl[0] == 0x40 and cl[2] == 5                         # four slots and the viewer's extra car
+        udp_t, udp = await loop.create_datagram_endpoint(Udp, remote_addr=('127.0.0.1', args.port))
+        udp_t.sendto(bytes([0x4E, 1]))
+        await asyncio.sleep(0.2)
+        assert udp.got and udp.got[0] == bytes([0x4E])
+        udp_t.sendto(bytes([0x46]) + bytes(61))                     # its first car update: it has loaded
+        seen = {}
+        for _ in range(40):                                         # welcome, weather, drivers, ..., standings
+            try:
+                p = await asyncio.wait_for(packet(), 0.5)
+            except asyncio.TimeoutError:
+                break
+            seen.setdefault(p[0], p)
+        assert 0x51 in seen and 0x78 in seen and 0x5B in seen
+        lap = seen[0x49]
+        assert lap[1] == 0xFF and lap[7] == 5, 'standings need a row per car the game has'
+        assert len(lap) == 8 + 5 * 8 + 4
+        assert 0x4A not in seen, 'a session packet at join would put the viewer on the grid'
+
+        # the recorder writes on: two cars' updates, a new driver in the viewer's own slot, a lap
+        t = time.time()
+        for k in range(10):
+            w.sample(t + k * 0.03, 0, (1.0 + k, 2.0, 3.0), (0.1, 0.0, 0.0), (10.0, 0.0, 0.0), 3000, 3, client_ts=1000 + k * 30)
+            w.sample(t + k * 0.03, 1, (5.0, 2.0, 3.0), (0.1, 0.0, 0.0), (0.0, 0.0, 0.0), 900, 1, client_ts=7000 + k * 30)
+        w.event(t, 'connect', 1, driver='Carol', nation='')
+        w.event(t + 0.1, 'lap', 0, lap_ms=90000, cuts=0)
+        w.flush()
+        await asyncio.sleep(1.5)
+        cars_seen = {d[1] for d in udp.got if d[0] == 0x46}
+        assert cars_seen == {0, 4}, 'slot 1 (the viewer stands in it) is shown as car 4: %s' % cars_seen
+        first = [d for d in udp.got if d[0] == 0x46 and d[1] == 0][0]
+        assert len(first) == 61 and struct.unpack_from('<3f', first, 9)[0] == 1.0
+        assert any(d[0] == 0x57 for d in udp.got), 'race start packets carry the start time'
+        more = {}
+        for _ in range(20):
+            try:
+                p = await asyncio.wait_for(packet(), 0.3)
+            except asyncio.TimeoutError:
+                break
+            more.setdefault(p[0], p)
+        assert more[0x5A][1] == 4 and b'Carol' in more[0x5A]         # the newcomer is car 4 to this viewer
+        assert more[0x49][1] == 0 and struct.unpack_from('<I', more[0x49], 2)[0] == 90000
+
+        # a second viewer is refused (max_viewers=1) with a reason
+        r2, w2, packet2 = await join(args.port, 'Second')
+        no = await asyncio.wait_for(packet2(), 3)
+        assert no[0] == 0x6F and 'full' in no[2:].decode('utf-32-le')
+        w2.close()
+
+        # the session ends: the viewer is told and disconnected, the next join is refused
+        w.meta['finished_unix'] = time.time()
+        w.write_session()
+        w.close()
+        chat = None
+        try:
+            while True:
+                p = await asyncio.wait_for(packet(), 6)
+                if p[0] == 0x47:
+                    chat = p
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError):
+            pass
+        assert chat is not None and 'ended' in chat[3:].decode('utf-32-le')
+        r3, w3, packet3 = await join(args.port, 'Late')
+        no = await asyncio.wait_for(packet3(), 3)
+        assert no[0] == 0x6F and 'No session' in no[2:].decode('utf-32-le')
+        w3.close()
+        udp_t.close()
+        pump.cancel()
+        tcp.close()
+        if m.journal is not None:
+            m.journal.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print('mirror: join, own slot and extra car id, standings rows, live updates, refusals, session end')
+
+
+class Handing(journal.JournalWriter):
+    """As spectator.DirectJournal (which needs Linux to import): hands on what it writes."""
+    mirror = None
+
+    def event(self, t, type, car, **fields):
+        super().event(t, type, car, **fields)
+        self.mirror.push_event(self.folder, dict(t=t, type=type, car=car, **fields))
+
+    def sample(self, t, car, pos, rot, vel, rpm, gear, **kw):
+        super().sample(t, car, pos, rot, vel, rpm, gear, **kw)
+        self.mirror.push_sample(self.folder, (t, kw.get('client_ts', 0), car, gear, 127, 0, rpm, 0, 0, 0)
+                                + tuple(pos) + tuple(rot) + tuple(vel) + (0.0,))
+
+
+async def check_direct():
+    """Direct mode with no delay: updates reach the viewer at once, although the journal's files are not
+    written yet, and nothing is sent twice once they are."""
+    tmp = tempfile.mkdtemp()
+    try:
+        base = os.path.join(tmp, 'server1')
+        now = time.time()
+        folder = os.path.join(base, time.strftime('%Y%m%d-%H%M%S', time.gmtime(now)) + '_track_PRACTICE')
+        cars = [dict(id=i, model='car_a', skin='s', team='', nation='') for i in range(3)]
+        w = Handing(folder, 'track', '', cars, session='PRACTICE', is_race=False, start_unix=now - 60)
+        flushed = []
+        args = types.SimpleNamespace(live=base, journal=None, delay=0.0, label='T', info_url=None, port=0, http_port=0,
+                                     bind='127.0.0.1', max_viewers=5, start_at=0.0, session_as=None, direct=True,
+                                     flush=lambda: (flushed.append(1), w.flush()))
+        m = mirror.Mirror(args)
+        Handing.mirror = m
+        w.event(now - 30, 'connect', 2, driver='Early', nation='')   # before the mirror knows the journal: not
+        assert m.journal is None                                    # handed over, and not yet in the file either
+        tcp = await asyncio.start_server(m.on_tcp, '127.0.0.1', 0)
+        args.port = tcp.sockets[0].getsockname()[1]
+        loop = asyncio.get_running_loop()
+        await loop.create_datagram_endpoint(lambda: mirror.UdpSide(m), local_addr=('127.0.0.1', args.port))
+        pump = asyncio.ensure_future(m.pump())
+        await asyncio.sleep(1.5)
+        assert m.journal is not None and flushed, 'the mirror asks for a flush before it reads the state'
+        assert m.drivers == {2: ('Early', '')}, m.drivers
+
+        reader, writer, packet = await join(args.port)
+        assert (await asyncio.wait_for(packet(), 3))[0] == 0x3E
+        assert m.viewers[0].car == 0
+        udp_t, udp = await loop.create_datagram_endpoint(Udp, remote_addr=('127.0.0.1', args.port))
+        udp_t.sendto(bytes([0x4E, 0]))
+        await asyncio.sleep(0.1)
+        udp_t.sendto(bytes([0x46]) + bytes(61))
+        await asyncio.sleep(1.3)                                    # loaded, first pong answered
+        assert m.viewers[0].offset is not None
+        before = len([d for d in udp.got if d[0] == 0x46])
+        t = time.time()
+        for k in range(5):
+            w.sample(t, 2, (float(k), 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 2000, 3, client_ts=500 + k)
+        w.event(t, 'connect', 1, driver='Now', nation='')
+        await asyncio.sleep(0.15)                                   # no flush has happened since
+        got = [d for d in udp.got if d[0] == 0x46][before:]
+        assert len(got) == 5 and {d[1] for d in got} == {2}, len(got)
+        assert m.drivers.get(1) == ('Now', '')
+        assert os.path.getsize(os.path.join(folder, 'samples.bin')) == 0, 'still only in the recorder'
+        w.flush()
+        await asyncio.sleep(0.5)
+        assert len([d for d in udp.got if d[0] == 0x46][before:]) == 5, 'the files are not read a second time'
+        m.args.delay = 1.0                                          # a delay set on the settings page holds them back
+        w.sample(time.time(), 2, (9.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 2000, 3, client_ts=900)
+        await asyncio.sleep(0.4)
+        assert len([d for d in udp.got if d[0] == 0x46][before:]) == 5
+        await asyncio.sleep(1.0)
+        assert len([d for d in udp.got if d[0] == 0x46][before:]) == 6
+        udp_t.close()
+        writer.close()
+        pump.cancel()
+        tcp.close()
+        w.close()
+        m.journal.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print('direct: updates passed on at once, state read after a flush, no doubles, delay holds them back')
+
+
+def main():
+    test_filter()
+    asyncio.run(check_miniws())
+    test_discovery()
+    asyncio.run(check_mirror())
+    asyncio.run(check_direct())
+    print('ok')
+
+
+if __name__ == '__main__':
+    main()

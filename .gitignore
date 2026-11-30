@@ -11,3 +11,9 @@ venv/
 detail.bin
 samples.bin
 journals/
+
+# built packages
+dist/
+# the spectator's working files, when it is run from a checkout
+data/
+spectator.ini

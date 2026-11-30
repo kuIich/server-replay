@@ -1,0 +1,26 @@
+# RAC spectator next to an ACSM that runs in Docker. Start it from this folder (inside the ACSM folder):
+#
+#     docker compose up -d          log: docker compose logs -f          stop: docker compose down
+#
+# It is a container of its own (the stock Python image runs the scripts of this folder); ACSM's container
+# and compose file are not changed.
+services:
+  rac-spectator:
+    image: python:3.12-slim
+    restart: unless-stopped
+    # The spectator must be in the same network as the race servers.
+    # ACSM with "network_mode: host" (ports not mapped): keep this line.
+    network_mode: host
+    # ACSM with mapped ports ("ports:" in its compose file): use the next line instead, with the name of
+    # ACSM's container (docker ps), and add the spectator's ports to the "ports:" of ACSM's own service
+    # (9700-9799 TCP and UDP by default). Not tried yet.
+    # network_mode: "container:acsm"
+    cap_add:
+      - NET_RAW                     # to read the drivers' car updates off the network
+    environment:
+      - PYTHONUNBUFFERED=1
+    working_dir: /acsm/rac-spectator
+    command: python3 spectator.py --acsm /acsm
+    volumes:
+      - ..:/acsm:ro                 # the ACSM folder, read only
+      - .:/acsm/rac-spectator       # this folder (its data/ is written)

@@ -1,6 +1,6 @@
 """Checks reading ACSM's session log (acsm_log.py) into journal events, without a server.
 
-    python tests/test_acsm_log.py          (needs websockets and numpy, as recorder.py and make_replay.py do)
+    python tests/test_acsm_log.py
 
 The lines are from the race servers' logs of 24-27 Nov 2026 (GUIDs replaced).
 """
@@ -13,7 +13,6 @@ import types
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import acsm_log     # noqa: E402
 import journal      # noqa: E402
-import make_replay  # noqa: E402
 import recorder     # noqa: E402
 
 T = 1795758476      # 2026-11-27T05:47:56Z
@@ -99,17 +98,8 @@ def into_journal():
     assert kinds == ['split', 'split', 'lap_log', 'damage', 'tyres', 'pit', 'p2p'], kinds
     assert events[3]['car'] == 0 and events[3]['driver'] == 'William Bay'
     assert rec.log_events['damage of a driver not connected once'] == 1
-
-    # the websocket's lap of the same lap gets its 3 cuts in the replay
-    lap = dict(t=T + 0.6, type='lap', car=0, lap_ms=132948, cuts=0)
-    laps = make_replay.car_laps
-    assert laps(events + [lap]) == [(T + 0.6, 132948, 3)], laps(events + [lap])
-    assert laps(events + [dict(lap, cuts=1)]) == [(T + 0.6, 132948, 1)]
-    # a lap only the log has (the websocket missed it) is added at the log's time + 0.5 s
-    assert laps(events) == [(T + 0.5, 132949, 3)]
-    assert laps(events + [dict(lap, lap_ms=90896)]) == [(T + 0.5, 132949, 3), (T + 0.6, 90896, 0)]
-    assert laps(events + [dict(lap, t=T + 30)]) == [(T + 0.5, 132949, 3), (T + 30, 132948, 0)]
-    print('ACSM LOG JOURNAL OK: events written, repeats and unknown drivers left out, cuts and missed laps reach the laps')
+    # (how these events become a replay's laps and cuts is checked where the replay converter lives)
+    print('ACSM LOG JOURNAL OK: events written, repeats and unknown drivers left out')
 
 
 if __name__ == '__main__':

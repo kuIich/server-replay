@@ -1,3 +1,0 @@
-#!/bin/sh
-# rac-replay-publish <journal folder> <label> [--from s] [--to s] | --prune | --index
-exec /usr/bin/python3 /opt/server-replay/publish.py "$@"

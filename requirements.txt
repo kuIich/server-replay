@@ -1,6 +1,3 @@
-# converter, publisher, tools and tests
+# for the tests only (tests/test_recorder.py reads detail uploads back with numpy);
+# running the spectator needs nothing but Python
 numpy
-# recorder.py only (on the server: Ubuntu's python3-websockets)
-websockets
-# tests of the CSP script only (LuaJIT inside Python)
-lupa

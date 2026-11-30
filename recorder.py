@@ -64,7 +64,10 @@ import subprocess
 import sys
 import time
 
-import websockets
+try:
+    import websockets
+except ImportError:                 # not installed (the spectator package): the small client that comes along
+    import miniws as websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import urllib.parse  # noqa: E402
@@ -121,11 +124,25 @@ def session_time(info, server_dir):
     return out
 
 
+def udp_port_filter(port):
+    """The packet filter tcpdump compiles for "udp dst port <port>" on an Ethernet interface (IPv4 and
+    IPv6), for where tcpdump is not installed. Checked against tcpdump's own output (tests/test_spectator.py)."""
+    return [(0x28, 0, 0, 12), (0x15, 0, 4, 0x86dd), (0x30, 0, 0, 20), (0x15, 0, 11, 17), (0x28, 0, 0, 56),
+            (0x15, 8, 9, port), (0x15, 0, 8, 0x800), (0x30, 0, 0, 23), (0x15, 0, 6, 17), (0x28, 0, 0, 20),
+            (0x45, 4, 0, 0x1fff), (0xb1, 0, 0, 14), (0x48, 0, 0, 16), (0x15, 0, 1, port), (0x6, 0, 0, 0x40000),
+            (0x6, 0, 0, 0)]
+
+
 def open_capture(iface, port):
-    """Raw socket that the kernel filters down to UDP packets for that port (filter from tcpdump)."""
-    out = subprocess.run(['tcpdump', '-i', iface, '-dd', 'udp dst port %d' % port], capture_output=True, text=True,
-                         check=True).stdout
-    prog = [tuple(int(x, 0) for x in re.findall(r'0x[0-9a-f]+|\d+', line)) for line in out.splitlines() if line.strip()]
+    """Raw socket that the kernel filters down to UDP packets for that port (filter from tcpdump, or the
+    same filter built here when tcpdump is not installed)."""
+    try:
+        out = subprocess.run(['tcpdump', '-i', iface, '-dd', 'udp dst port %d' % port], capture_output=True,
+                             text=True, check=True).stdout
+        prog = [tuple(int(x, 0) for x in re.findall(r'0x[0-9a-f]+|\d+', line))
+                for line in out.splitlines() if line.strip()]
+    except (OSError, subprocess.CalledProcessError):
+        prog = udp_port_filter(port)
     blob = b''.join(struct.pack('HBBI', *ins) for ins in prog)
     buf = ctypes.create_string_buffer(blob)
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
@@ -264,6 +281,8 @@ def build_live(folder, t_from, t_to, cars=None):
 
 
 class Recorder:
+    journal_class = JournalWriter   # what a session's journal is made with (the spectator passes updates on)
+
     def __init__(self, args):
         self.args = args
         self.journal = None         # JournalWriter
@@ -327,7 +346,7 @@ class Recorder:
             start, estimated = old['start_unix'], False     # keep the start ACSM gave before the restart
         slots = entry_list(self.args.server_dir)
         cars = [dict(id=i, model=c['model'], skin=c['skin'], team=c['team'], nation='') for i, c in sorted(slots.items())]
-        self.journal = JournalWriter(folder, track, layout, cars, session=name, is_race=info.get('Type') == 3,
+        self.journal = self.journal_class(folder, track, layout, cars, session=name, is_race=info.get('Type') == 3,
                                      start_unix=start, start_estimated=estimated,
                                      weather=info.get('WeatherGraphics', ''),
                                      server=info.get('ServerName', ''), label=self.args.label,
@@ -389,12 +408,17 @@ class Recorder:
             log.info('session ended with no samples: removed %s', j.folder)
         else:
             log.info('session ended: %d samples in %s', self.samples, j.folder)
-            if self.args.publish:
-                try:
-                    subprocess.Popen([self.args.publish, j.folder, self.args.label], stdin=subprocess.DEVNULL,
-                                     start_new_session=True)
-                except OSError as e:
-                    log.error('cannot run %s: %s', self.args.publish, e)
+            self.session_recorded(j)
+
+    def session_recorded(self, j):
+        """A session with samples has ended and its journal `j` is closed: run --publish on it. (The
+        spectator package decides here whether the session is kept at all.)"""
+        if self.args.publish:
+            try:
+                subprocess.Popen([self.args.publish, j.folder, self.args.label], stdin=subprocess.DEVNULL,
+                                 start_new_session=True)
+            except OSError as e:
+                log.error('cannot run %s: %s', self.args.publish, e)
 
     # ---- drivers -----------------------------------------------------------------------------
     def ensure_car(self, car, info):
@@ -749,10 +773,13 @@ class Recorder:
                 continue
             ihl = (d[off] & 15) * 4
             u = off + ihl
-            sport, dport = struct.unpack_from('>HH', d, u)
+            sport, dport, ulen = struct.unpack_from('>HHH', d, u)
             if dport != self.udp_port:
                 continue
-            data = d[u + 8:]
+            # The payload ends where the UDP length says, not at the end of the frame: Ethernet pads short
+            # frames to 60 bytes, so the 2-byte hello (0x4E + car) arrived looking 18 bytes long and was
+            # never recognised (not once in the logs up to 30 Nov 2026).
+            data = d[u + 8:u + ulen] if ulen >= 8 else d[u + 8:]
             if not data:
                 continue
             addr = (socket.inet_ntoa(d[off + 12:off + 16]), sport)

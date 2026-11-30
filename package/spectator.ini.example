@@ -1,0 +1,38 @@
+; Settings of the RAC spectator. Copy to spectator.ini to change any; every line is optional.
+[spectator]
+; first port. Server n (from 1) gets game port port_base+n-1 (TCP and UDP) and HTTP port port_base+80+n-1;
+; the status page is on port_base+99.
+;port_base = 9700
+; seconds viewers are held behind the race (0 = live). The settings page changes it, and what it stored wins
+;delay = 0
+; viewers per server
+;max_viewers = 30
+; the host name or address viewers reach this machine by, for the join links on the status page
+;public_host = race.example.org
+; address to listen on
+;bind = 0.0.0.0
+; network interface the drivers' packets arrive on (default: the one of the default route)
+;interface = eth0
+; the ACSM folder, when this package is not inside it
+;acsm_dir = /home/assetto/server-manager
+; how long the working files of a session that is not recorded are kept, hours
+;keep_hours = 3
+; how long recordings (servers with "Record" ticked on the settings page) are kept, days; 0 = never removed here
+;keep_days = 14
+; password of the settings page, http://<host>:<port_base+99>/admin (any user name).
+; Without this line one is made up at the first start and written to data/admin_password.txt
+;admin_password = change-me
+
+; --- for those who do something with the recordings -------------------------------------------------
+; a command run when a recorded session has ended:  <command> <recording folder> <label>
+;on_recorded = /usr/local/bin/my-replay-tool
+; where recordings are written (default: data/journals in this folder). In a folder given here, only
+; recordings this program has marked (files "recorded" / "not-recorded") are ever removed by it.
+;journals_dir = /var/lib/my-recordings
+; extra folders for Python modules, for add-ons that plug into the recorder
+;python_path = /opt/my-replay-tool
+
+; --- per server: a section named after its folder (see: python3 spectator.py --list) -----------------
+;[SERVER_00]
+; the name of its recordings folder and what on_recorded is given (default: server1, server2, ...)
+;label = RAC1
