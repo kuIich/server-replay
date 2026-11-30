@@ -256,6 +256,25 @@ async def check_mirror():
                 break
             seen.setdefault(p[0], p)
         assert 0x51 in seen and 0x78 in seen and 0x5B in seen
+        # the track name carries a minimum CSP version (else CSP runs no server script), and the welcome message
+        # carries the script that switches off the viewer car's collisions
+        n = ok[1]
+        pos = 2 + 4 * n + 3
+        track = ok[pos + 1:pos + 1 + ok[pos]].decode()
+        assert track == 'csp/2144/../track', track
+        welcome = seen[0x51][4:].decode('utf-32-le')
+        assert '\t' * 32 + '$CSP0:' in welcome
+        coded = welcome.split('$CSP0:')[1]
+        import zlib
+        options = zlib.decompress(base64.b64decode(coded + '=' * (-len(coded) % 4))).decode()
+        assert options.startswith('[SCRIPT_...]\n') and "SCRIPT = 'http://{ServerIP}:{ServerHTTPPort}/rac-mirror-viewer.lua'" \
+            in options, options
+        assert 'physics.disableCarCollisions(0, true)' in mirror.VIEWER_SCRIPT
+        m.info = dict(track='csp/3465/../B/../asrl_mid_ohio-mid_ohio_80s')     # copied from the race server's /INFO
+        assert m.track_options() == 'csp/3465/../B/../'
+        m.info = dict(track='csp/1937/../x')                                    # too old to run scripts: raised
+        assert m.track_options() == 'csp/2144/../'
+        m.info = {}
         lap = seen[0x49]
         assert lap[1] == 0xFF and lap[7] == 5, 'standings need a row per car the game has'
         assert len(lap) == 8 + 5 * 8 + 4
@@ -286,6 +305,13 @@ async def check_mirror():
         assert more[0x49][1] == 0 and struct.unpack_from('<I', more[0x49], 2)[0] == 90000
 
         # a second viewer is refused (max_viewers=1) with a reason
+        # the script is served on the mirror's HTTP port
+        http = await asyncio.start_server(m.on_http, '127.0.0.1', 0)
+        hr, hw = await asyncio.open_connection('127.0.0.1', http.sockets[0].getsockname()[1])
+        hw.write(b'GET /rac-mirror-viewer.lua HTTP/1.1\r\nHost: x\r\n\r\n')
+        reply = await asyncio.wait_for(hr.read(), 3)
+        assert reply.startswith(b'HTTP/1.1 200') and b'text/x-lua' in reply and b'disableCarCollisions' in reply
+        http.close()
         r2, w2, packet2 = await join(args.port, 'Second')
         no = await asyncio.wait_for(packet2(), 3)
         assert no[0] == 0x6F and 'full' in no[2:].decode('utf-32-le')

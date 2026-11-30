@@ -75,6 +75,34 @@ P_LAP, P_SESSION, P_RACE_OVER, P_DISCONNECTED, P_UDP_HELLO, P_SESSION_REQ = 0x49
 P_TYRES, P_WELCOME, P_RACE_START, P_SPLIT, P_CONNECTED, P_DRIVER_INFO = 0x50, 0x51, 0x57, 0x58, 0x5A, 0x5B
 P_AUTH_FAILED, P_BOP, P_WEATHER, P_LOBBY, P_PONG, P_PING = 0x6F, 0x70, 0x78, 0xC8, 0xF8, 0xF9
 PROTOCOL_VERSION = 202
+
+# The viewer's own car passes through the race cars: a CSP online script, handed to the game in the welcome
+# message's extra options and fetched from the mirror's HTTP port, switches its collisions off. Car 0 is the
+# local car in an online game. The same call AssettoServer's client script and its FastTravel plugin make.
+# CSP runs a server's scripts only when the track name carries a minimum CSP version (track_options), and the
+# section header must be written as [SCRIPT_...] (CSP numbers it; a name of our own was not run, 16 Nov 2026).
+SCRIPTS_MIN_CSP = 2144
+VIEWER_SCRIPT_PATH = '/rac-mirror-viewer.lua'
+VIEWER_SCRIPT = """-- RAC mirror: the viewer's own car stays visible but passes through every other car.
+local function apart()
+  if physics and physics.disableCarCollisions then physics.disableCarCollisions(0, true) end
+end
+apart()
+local wait = 0
+function script.update(dt)
+  wait = wait + dt
+  if wait > 5 then wait = 0; apart() end      -- again now and then: after going to the pits or a new session
+end
+"""
+VIEWER_OPTIONS = "[SCRIPT_...]\nSCRIPT = 'http://{ServerIP}:{ServerHTTPPort}%s'\n" % VIEWER_SCRIPT_PATH
+
+
+def welcome_with_options(text, options):
+    """A welcome message carrying CSP extra options: 32 tabs, "$CSP0:", the options zlib-compressed in base64
+    without its padding (as AssettoServer's CSPServerExtraOptionsParser writes it)."""
+    import base64
+    import zlib
+    return text + '\t' * 32 + '$CSP0:' + base64.b64encode(zlib.compress(options.encode('utf8'))).decode().rstrip('=')
 SESSION_TYPES = {'BOOKING': 0, 'PRACTICE': 1, 'QUALIFY': 2, 'RACE': 3}
 
 # server -> client car update: id, car, sequence, timestamp (receiver's clock, ms), sender's ping, position,
@@ -448,6 +476,15 @@ class Mirror:
         elif os.path.normpath(newest[0]) != os.path.normpath(j.folder) and not j.samples:
             self.close_journal('a new session has started')
 
+    def track_options(self):
+        """The prefix of the track name that carries CSP's minimum version and track flags ("csp/3465/../" or
+        "csp/3465/../B/../"), as the race server sends it to its drivers: the viewer's game then loads the track
+        as theirs does. The version is at least SCRIPTS_MIN_CSP, because CSP runs a server's scripts (the one
+        that switches off the viewer car's collisions) only when a minimum version is set."""
+        m = re.match(r'csp/(\d+)/\.\.((?:/\w+/\.\.)?)/', str(self.info.get('track') or ''))
+        version, flags = (int(m.group(1)), m.group(2)) if m else (0, '')
+        return 'csp/%d/..%s/' % (max(version, SCRIPTS_MIN_CSP), flags)
+
     def fetch_info(self):
         """The race server's /INFO, asked every 30 s: its session lengths, and whether it runs at all (a
         recorder whose server is stopped leaves its last journal without an end). Runs in a thread."""
@@ -574,7 +611,7 @@ class Mirror:
         elapsed = max(1000, int((self.journal_now() - self.journal.start) * 1000))
         laps, minutes = self.length()
         out = bytes([P_HANDSHAKE_OK]) + s32(self.name()) + struct.pack('<HB', a.port, 30)
-        out += s8(m['track']) + s8(m.get('layout', '')) + s8(model) + s8(skin)
+        out += s8(self.track_options() + m['track']) + s8(m.get('layout', '')) + s8(model) + s8(skin)
         out += struct.pack('<fh?BB??BfffBBii??hhh', float(m.get('sun_angle') or 0.0),
                            -1,              # tyres out: no limit, the viewer's own car is not racing
                            True, 1, 1, True, True,      # blankets, TC, ABS, stability, autoclutch
@@ -651,10 +688,12 @@ class Mirror:
     def first_update(self, viewer):
         """What the server sends a game once it has loaded."""
         m = self.journal.meta
-        viewer.send(bytes([P_WELCOME, 0]) + s32(
-            'RAC mirror: you are watching %s%s. Nobody sees your own car and nothing you do reaches the race.'
-            % (m.get('server') or 'a race', (', about %g s behind' % self.args.delay if self.args.delay >= 0.5 else ', live') if self.live else ' (recorded)'),
-            big=True))
+        text = ('RAC mirror: you are watching %s%s. Nobody sees your own car, it passes through the race cars, and '
+                'nothing you do reaches the race.' % (
+                    m.get('server') or 'a race',
+                    (', about %g s behind' % self.args.delay if self.args.delay >= 0.5 else ', live') if self.live
+                    else ' (recorded)'))
+        viewer.send(bytes([P_WELCOME, 0]) + s32(welcome_with_options(text, VIEWER_OPTIONS), big=True))
         viewer.send(bytes([P_WEATHER, int(m.get('ambient_c') or 20) & 0xFF, int(m.get('road_c') or 25) & 0xFF])
                     + s32(m.get('weather') or '3_clear') + struct.pack('<hh', 0, 0))
         slots = sorted(self.drivers)
@@ -851,17 +890,20 @@ class Mirror:
             head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 5)
             target = head.split(b' ', 2)[1].decode('latin-1')
             path = target.split('?')[0]
+            kind = b'application/json'
             if path.upper() == '/INFO':
                 body = json.dumps(self.http_info())
             elif path.upper().startswith('/JSON'):
                 body = json.dumps(self.http_entries())
+            elif path == VIEWER_SCRIPT_PATH:
+                body, kind = VIEWER_SCRIPT, b'text/x-lua'
             else:
                 body = None
             if body is None:
                 out = b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
             else:
                 data = body.encode('utf8')
-                out = (b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n'
+                out = (b'HTTP/1.1 200 OK\r\nContent-Type: ' + kind + b'\r\nAccess-Control-Allow-Origin: *\r\n'
                        b'Connection: close\r\nContent-Length: %d\r\n\r\n' % len(data)) + data
             writer.write(out)
             await writer.drain()
@@ -884,7 +926,7 @@ class Mirror:
                         cars=[], timeofday=0, session=0, sessiontypes=[1], durations=[0], timeleft=0, timed=True)
         m = j.meta
         laps, minutes = self.length()
-        track = m['track'] + ('-' + m['layout'] if m.get('layout') else '')
+        track = self.track_options() + m['track'] + ('-' + m['layout'] if m.get('layout') else '')
         return dict(base, name=self.name(), clients=len(self.drivers), maxclients=self.count + 1, track=track,
                     cars=sorted({self.slot_car(s)[0] for s in range(self.count)}),
                     timeofday=int(m.get('sun_angle') or 0), session=0, sessiontypes=[self.session_type],
