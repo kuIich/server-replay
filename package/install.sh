@@ -2,14 +2,14 @@
 # Installs the RAC spectator as a system service on a Linux host with systemd (ACSM without Docker, or ACSM
 # in Docker with "network_mode: host"). Run it from where the package was unpacked, inside the ACSM folder:
 #
-#     sudo ./install.sh            install and start (again after an update: restarts it)
-#     sudo ./install.sh --remove   stop and remove the service (the folder stays)
+#     sudo sh install.sh            install and start (again after an update: restarts it)
+#     sudo sh install.sh --remove   stop and remove the service (the folder stays)
 #
 # It writes one file, /etc/systemd/system/rac-spectator.service, which runs spectator.py from this folder.
 set -e
 DIR=$(cd "$(dirname "$0")" && pwd)
 UNIT=/etc/systemd/system/rac-spectator.service
-[ "$(id -u)" = 0 ] || { echo "Run this as root: sudo $0 $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "Run this as root: sudo sh $0 $*" >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "No systemd here. Start it by hand: sudo python3 $DIR/spectator.py" >&2; exit 1; }
 if [ "$1" = "--remove" ]; then
   systemctl disable --now rac-spectator 2>/dev/null || true

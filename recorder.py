@@ -320,6 +320,10 @@ class Recorder:
     # ---- journal lifecycle -------------------------------------------------------------------
     def open_session(self, info, start_time, drivers):
         track, layout = info.get('Track', ''), info.get('TrackConfig', '')
+        if not track:
+            # No event is loaded (a server waiting in booking sends a state with no track and the year 1 as
+            # its start): there is no session to record. It used to make a folder "10101-000000_x_BOOKING".
+            return
         name = SESSION_NAMES.get(info.get('Type'), info.get('Name') or 'SESSION')
         start = parse_time(start_time)
         estimated = start is None

@@ -19,7 +19,7 @@ Needs Python 3.8 or newer (no extra packages) or Docker. Viewers need Content Ma
    folder is the one that holds `servers/` (multiserver) or `assetto/` and `config.yml` (single server).
 2. Start it, one of:
    - **ACSM without Docker, or ACSM in Docker with `network_mode: host`** (host has Python and systemd):
-     `sudo ./install.sh` installs and starts a system service.
+     `sudo sh install.sh` installs and starts a system service.
    - **Docker only** (no Python on the host): `docker compose up -d` in this folder. Read the comments in
      `docker-compose.yml` first if your ACSM container maps its ports instead of using the host network.
    - **By hand**, to try it: `sudo python3 spectator.py`
@@ -65,13 +65,25 @@ All optional: copy `spectator.ini.example` to `spectator.ini`. The usual ones ar
 is taken) and `public_host` (the address in the join links). Restart after a change
 (`sudo systemctl restart rac-spectator`, or `docker compose restart`).
 
+## Updating
+
+Unpack the new package over the old folder and start it again. Your `spectator.ini` and everything in `data/`
+(the on/off switches, the delay, the settings page password, recordings) are not part of the package, so they
+stay as they are.
+
+1. In the ACSM folder: `unzip -o rac-spectator-<version>.zip` (or `python3 -m zipfile -e <zip> .`).
+2. `sudo sh rac-spectator/install.sh` (systemd), or `docker compose restart` in the folder (Docker).
+
+Restarting disconnects whoever is watching, and a session that is being recorded goes on in the same
+recording. `cat VERSION` in the folder, and the foot of the status page, say which version runs.
+
 ## Checking and removing
 
 | | systemd | Docker |
 |---|---|---|
 | Log | `journalctl -u rac-spectator -f` | `docker compose logs -f` |
 | Stop | `sudo systemctl stop rac-spectator` | `docker compose down` |
-| Remove | `sudo ./install.sh --remove`, then delete this folder | `docker compose down`, then delete this folder |
+| Remove | `sudo sh install.sh --remove`, then delete this folder | `docker compose down`, then delete this folder |
 
 A healthy log shows, per server, `capturing car updates on <interface>, UDP port ...` and
 `connected to ws://127.0.0.1:.../api/race-control`, and `showing <session>` once a session runs.

@@ -72,6 +72,12 @@ def test_filter():
     assert len(rec.pending[('10.0.0.7', 4001)]) == 1
     print('hello: a padded 2-byte hello names the car; its updates are written at once')
 
+    # a server with no event loaded (waiting in booking) is not a session: no journal is made for it
+    idle = recorder.Recorder(types.SimpleNamespace(server_dir=None, journals=tempfile.gettempdir(), label='none'))
+    idle.open_session(dict(Track='', TrackConfig='', Type=0, Name='Booking'), '0001-01-01T00:00:00Z', None)
+    assert idle.journal is None
+    print('booking: a server with no track loaded gets no recording')
+
 
 def frame(opcode, payload, fin=True):
     head = bytes([(0x80 if fin else 0) | opcode])
