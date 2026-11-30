@@ -29,6 +29,16 @@ running session's journal (detail.bin) only when its car slot is connected from 
 traffic goes over IPv6 while the game uses IPv4, when the upload's last car position (in its header,
 see detail.py) is within 2 m of a position captured for that car in the last 20 s.
 
+The same port answers two GETs for a viewer's Replay Scrubber (its "From the server" clip source,
+apps/lua/RacingSuite/ReplayScrubber/serverclip.lua): GET /info (JSON: label, udp_port, track, layout,
+session, recording, cars, connected) and GET /live?seconds=N (10..300), the last N seconds of the running
+session as an .acreplay built from the journal on disk (build_live: every entry-list slot in slot order,
+60 ms frames, generic wheels, no CSP section), with headers X-Replay-End-Age-Ms (age of the last frame
+when the response was made), X-Replay-Frames and X-Replay-Interval-Ms. 503 when no session is being
+recorded or the window has no samples, 429 while another window is being built. The viewer finds the
+right recorder through client/servers.json (the labels) and each label's /info (UDP port and track).
+The build runs in a worker thread (numpy) and takes well under a second for a minute of a full grid.
+
 Without --capture there is no sender timestamp: client_ts is 0 and samples carry the receive time.
 
 ACSM's session log (<server dir>/assetto/logs/session/, see acsm_log.py) is read every 3 s and when a
@@ -57,7 +67,8 @@ import time
 import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from journal import RECORD, JournalWriter, weather_time_mult  # noqa: E402
+import urllib.parse  # noqa: E402
+from journal import RECORD, JournalWriter, read_journal, weather_time_mult  # noqa: E402
 import detail  # noqa: E402
 import acsm_log  # noqa: E402
 
@@ -208,6 +219,50 @@ def journal_folder(base, stamp, suffix, start, estimated):
     return free, {}
 
 
+LIVE_MIN_S, LIVE_MAX_S, LIVE_DEFAULT_S = 10.0, 300.0, 60.0
+LIVE_LAG_S = 0.5                # the window ends this long ago, so its last frame has samples on both sides
+LIVE_INTERVAL_MS = 60.0         # the game's own replay rate; what the Replay Scrubber's clips have
+
+
+def cars_dir():
+    """The car data folders the publisher uses (wheel geometry), or None for generic wheels."""
+    try:
+        import publish
+        return publish.CARS
+    except Exception:
+        return None
+
+
+def build_live(folder, t_from, t_to, cars=None):
+    """The stretch [t_from, t_to] (unix seconds) of a running journal as .acreplay bytes, for a viewer's Replay
+    Scrubber: every entry-list slot in slot order (the viewer's game matches them to its own car list by model and
+    driver name), 60 ms frames, no standings or CSP section. Returns (bytes, time of the last frame, frames).
+    Raises LookupError when the window has no samples. Needs numpy (make_replay); run it off the event loop."""
+    import tempfile
+    import acreplay as ar
+    import make_replay
+    meta, events, samples = read_journal(folder)
+    if not len(samples) or not ((samples['t'] >= t_from) & (samples['t'] <= t_to)).any():
+        raise LookupError('no car updates in the last %.0f s' % (t_to - t_from))
+    cars_built = make_replay.build_cars(meta, events, samples, cars, t_from, t_to, log=lambda *a: None)
+    dt = LIVE_INTERVAL_MS / 1000.0
+    frames = int((t_to - t_from) / dt) + 1
+    fd, path = tempfile.mkstemp(suffix='.acreplay')
+    os.close(fd)
+    try:
+        ar.write_replay(path, meta['track'], meta.get('layout', ''), cars_built, t_from, frames, LIVE_INTERVAL_MS,
+                        meta.get('weather', ''), 0.0, is_race=meta.get('is_race', True), standings=False, csp=False)
+        with open(path, 'rb') as f:
+            data = f.read()
+    finally:
+        for p in (path, path + '.part'):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    return data, t_from + (frames - 1) * dt, frames
+
+
 class Recorder:
     def __init__(self, args):
         self.args = args
@@ -240,6 +295,8 @@ class Recorder:
         self.log_tail = acsm_log.LogTail(os.path.join(server_dir, 'assetto', 'logs', 'session')) if server_dir else None
         self.log_last = {}                          # (type, car) -> fields last written, for damage and tyres
         self.log_events = collections.Counter()     # written since the last stats line, by type
+        self.live_lock = None                       # one live window (GET /live) is built at a time
+        self.live_served = 0
 
     # ---- journal lifecycle -------------------------------------------------------------------
     def open_session(self, info, start_time, drivers):
@@ -536,35 +593,92 @@ class Recorder:
 
     # ---- own-car detail uploads ---------------------------------------------------------------
     async def detail_client(self, reader, writer):
-        status = 400
+        """One HTTP request on the detail port: POST = an own-car detail upload (accept_detail); GET /info and
+        GET /live?seconds=N serve a viewer's Replay Scrubber (see live_window)."""
+        status, body, extra = 400, b'', ''
         try:
             head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 10)
             lines = head.decode('latin-1').split('\r\n')
-            method = lines[0].split(' ')[0]
+            words = lines[0].split(' ')
+            method, target = words[0], words[1] if len(words) > 1 else '/'
             hdr = {}
             for line in lines[1:]:
                 k, _, v = line.partition(':')
                 hdr[k.strip().lower()] = v.strip()
-            length = int(hdr.get('content-length') or -1)
-            if method != 'POST':
+            if method == 'GET':
+                status, body, extra = await self.handle_get(target)
+            elif method != 'POST':
                 status = 405
-            elif length < 0 or length > detail.MAX_UPLOAD_BYTES:
-                status = 413
             else:
-                body = await asyncio.wait_for(reader.readexactly(length), 15)
-                ip = hdr.get('cf-connecting-ip') or hdr.get('x-forwarded-for', '').split(',')[0].strip() or \
-                    writer.get_extra_info('peername')[0]
-                status = self.accept_detail(ip, body)
+                length = int(hdr.get('content-length') or -1)
+                if length < 0 or length > detail.MAX_UPLOAD_BYTES:
+                    status = 413
+                else:
+                    data = await asyncio.wait_for(reader.readexactly(length), 15)
+                    ip = hdr.get('cf-connecting-ip') or hdr.get('x-forwarded-for', '').split(',')[0].strip() or \
+                        writer.get_extra_info('peername')[0]
+                    status = self.accept_detail(ip, data)
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, asyncio.LimitOverrunError, ValueError, OSError):
             status = 400
-        reason = {204: 'No Content', 400: 'Bad Request', 403: 'Forbidden', 405: 'Method Not Allowed',
-                  413: 'Payload Too Large'}.get(status, 'Error')
+        reason = {200: 'OK', 204: 'No Content', 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found',
+                  405: 'Method Not Allowed', 413: 'Payload Too Large', 429: 'Too Many Requests', 500: 'Error',
+                  503: 'Service Unavailable'}.get(status, 'Error')
         try:
-            writer.write(('HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' % (status, reason)).encode())
+            writer.write(('HTTP/1.1 %d %s\r\nContent-Length: %d\r\nConnection: close\r\nCache-Control: no-store\r\n%s\r\n'
+                          % (status, reason, len(body), extra)).encode() + body)
             await writer.drain()
             writer.close()
         except OSError:
             pass
+
+    # ---- live window for viewers ----------------------------------------------------------------
+    async def handle_get(self, target):
+        """(status, body, extra header lines) for a GET."""
+        parts = urllib.parse.urlsplit(target)
+        query = urllib.parse.parse_qs(parts.query)
+        if parts.path == '/info':
+            return 200, json.dumps(self.live_info()).encode(), 'Content-Type: application/json\r\n'
+        if parts.path == '/live':
+            try:
+                seconds = float((query.get('seconds') or [LIVE_DEFAULT_S])[0])
+            except ValueError:
+                return 400, b'seconds must be a number', ''
+            return await self.live_window(min(LIVE_MAX_S, max(LIVE_MIN_S, seconds)))
+        return 404, b'', ''
+
+    def live_info(self):
+        meta = self.journal.meta if self.journal is not None else {}
+        return dict(label=getattr(self.args, 'label', None), udp_port=self.udp_port, recording=self.journal is not None,
+                    track=meta.get('track'), layout=meta.get('layout'), session=meta.get('session'),
+                    cars=len(meta.get('cars') or []), connected=len(self.connected), start_unix=meta.get('start_unix'),
+                    live_max_s=LIVE_MAX_S)
+
+    async def live_window(self, seconds):
+        """The last `seconds` of the running session as an .acreplay (build_live), built off the event loop. One at a
+        time: a second request while one builds gets 429."""
+        if self.journal is None:
+            return 503, b'no session is being recorded', ''
+        if self.live_lock is None:
+            self.live_lock = asyncio.Lock()
+        if self.live_lock.locked():
+            return 429, b'a window is being built', ''
+        async with self.live_lock:
+            self.journal.flush()
+            t_to = time.time() - LIVE_LAG_S
+            t_from = t_to - seconds
+            try:
+                data, t_end, frames = await asyncio.get_running_loop().run_in_executor(
+                    None, build_live, self.journal.folder, t_from, t_to, cars_dir())
+            except LookupError as e:
+                return 503, str(e).encode(), ''
+            except Exception as e:
+                log.warning('live window failed: %s: %s', type(e).__name__, e)
+                return 500, b'could not build the window', ''
+        age_ms = int((time.time() - t_end) * 1000)
+        self.live_served += 1
+        extra = ('Content-Type: application/octet-stream\r\nX-Replay-End-Age-Ms: %d\r\nX-Replay-Frames: %d\r\n'
+                 'X-Replay-Interval-Ms: %g\r\n' % (age_ms, frames, LIVE_INTERVAL_MS))
+        return 200, data, extra
 
     def accept_detail(self, ip, body):
         try:

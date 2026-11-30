@@ -1,0 +1,2 @@
+{"servers": ["RAC1", "RAC5", "RAC6"],
+ "note": "Recorders that serve GET <base>/<label>/info and /live?seconds=N for the Replay Scrubber's server clip source. One entry per rac-replay-recorder@<label> instance; push.sh installs this file next to the script."}

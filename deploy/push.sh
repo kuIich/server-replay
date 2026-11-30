@@ -29,7 +29,7 @@ if [ "$REV" = HEAD ] && [ -n "$(git status --porcelain -- '*.py' tools client do
   echo "note: uncommitted changes are not deployed; deploying $VERSION" >&2
 fi
 
-git archive --format=tar "$COMMIT" -- ':(glob)*.py' tools client/rac_replay_detail.lua docs/site |
+git archive --format=tar "$COMMIT" -- ':(glob)*.py' tools client/rac_replay_detail.lua client/servers.json docs/site |
 ssh -i "$KEY" "$HOST" "set -e
   R=/opt/server-replay.releases
   new=\$R/$STAMP-$VERSION
@@ -52,6 +52,7 @@ ssh -i "$KEY" "$HOST" "set -e
   trap - EXIT
   install -d -m 755 /var/www/html/replay-detail /var/www/html/media/replay-docs
   install -m 644 \$new/client/rac_replay_detail.lua /var/www/html/replay-detail/rac_replay_detail.lua
+  install -m 644 \$new/client/servers.json /var/www/html/replay-detail/servers.json
   install -m 644 \$new/docs/site/*.html /var/www/html/media/replay-docs/
   ls -dt \$R/*/ | tail -n +5 | xargs -r rm -rf                            # keep the last four
   echo \"live: \$new (was \$(cat \$new/PREVIOUS))\""

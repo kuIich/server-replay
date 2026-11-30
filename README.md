@@ -39,11 +39,12 @@ the game and Content Manager open, at `https://www.retroauto.club/media/replays/
 | `recorder.py` | Records one ACSM server instance (Linux, root: packet capture). |
 | `publish.py` | Converts, zips and publishes a finished session (`publish.json` in the journal says how it went); daily retention; rebuilds the index page. |
 | `client/rac_replay_detail.lua` | The CSP online script the race server hands to drivers' games. |
+| `client/servers.json` | The recorder labels a viewer's Replay Scrubber may ask for live windows (see "Live windows for viewers"); installed next to the script by `push.sh`. |
 | `client/RacDetailTest/` | Offline CSP app that runs the same script and saves its uploads to a file (testing only). |
 | `tools/` | Calibration and test helpers; each file says what it does. `perf-log.sh` logs recorder load once a minute. `csp_replay_data.py` decodes the CSP section of any replay; `replay_fields_match.py` matches it against a log from the RacReplayFieldLogger test app. |
 | `docs/site/` | The public guide (`index.html`) and CSP data tables, deployed to `https://www.retroauto.club/media/replay-docs/`. Keep them in step with this README and `docs/csp-replay-data.md`. |
 | `docs/csp-replay-data.md` | What CSP stores in replays (per frame, per car, app streams) and what a driver's game sends to the server, with how sure each field is. |
-| `tests/` | `run_all.py` runs them all. `test_replay.py` (writer), `test_standings.py` (leaderboard snapshots), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts, which journal a session goes to), `test_publish.py` (the replay page, failed republishes), `test_split.py` (how a session is split into files), `test_crew.py` (car names after a driver swap), `test_acsm_log.py` (the session log, laps from both feeds), `test_time.py` (time of day). |
+| `tests/` | `run_all.py` runs them all. `test_replay.py` (writer), `test_standings.py` (leaderboard snapshots), `test_client.py` (CSP script in LuaJIT), `test_test_app.py` (the offline app), `test_recorder.py` (which uploads the recorder accepts, which journal a session goes to), `test_publish.py` (the replay page, failed republishes), `test_split.py` (how a session is split into files), `test_crew.py` (car names after a driver swap), `test_acsm_log.py` (the session log, laps from both feeds), `test_time.py` (time of day), `test_live.py` (the recorder's GET /info and /live for viewers). |
 | `deploy/` | `push.sh` and `rollback.sh`, and copies of the server's systemd units, env files, Apache config and wrapper, at their server paths. |
 | `docs/history/` | The hand-off notes written while this was built (findings, dead ends, calibration results): dated evidence, not instructions. What to do now is in this README. |
 
@@ -83,6 +84,19 @@ A failed publish leaves the files published before in place, and the journal's `
 wrong. `rac-replay-publish --unpublished` lists finished sessions whose publish failed or never ran, and the
 daily prune warns about them in its log (`journalctl -u rac-replay-prune`) before their journals are 14 days old.
 
+### Live windows for viewers
+
+A viewer running the Replay Scrubber (Racing Suite, `apps/lua/RacingSuite/ReplayScrubber`) can take its rolling clips
+from the server instead of pressing CSP's save-clip hotkey (Settings > Clips > Source > "From the server"). The app
+reads `https://www.retroauto.club/replay-detail/servers.json`, asks each label's `/replay-detail/<label>/info` and
+picks the recorder whose `udp_port` is the server it is on (and whose track agrees), then every 20 s downloads
+`/replay-detail/<label>/live?seconds=60`: the last minute of the running session as an `.acreplay` (every entry-list
+slot, 60 ms frames, generic wheels, no CSP section) with headers `X-Replay-End-Age-Ms`, `X-Replay-Frames` and
+`X-Replay-Interval-Ms`. The recorder builds it from the journal on disk in a worker thread, one at a time (429 while
+busy, 503 when nothing is recorded). About 1 MB per 10 cars per 20 s per viewer. No Apache change: the existing
+`<Location>` proxies GETs as well. A new label needs a line in `client/servers.json` and a deploy (`push.sh` installs
+it). `tests/test_live.py` checks the endpoints; `apps/lua/RacingSuite/tools/check_sources.py` the app side.
+
 ### Server layout
 
 | Server path | What |
@@ -94,6 +108,7 @@ daily prune warns about them in its log (`journalctl -u rac-replay-prune`) befor
 | `/usr/local/sbin/rac-replay-publish` | Wrapper the recorder runs when a session ends. |
 | `/etc/apache2/conf-available/rac-replay-detail.conf` | Proxies `/replay-detail/<label>` to the recorder's `--detail-port`; one `<Location>` per server. The site config also has `CustomLog ${APACHE_LOG_DIR}/replay-detail.log rac_replay_detail env=rac_replay_detail`. |
 | `/var/www/html/replay-detail/rac_replay_detail.lua` | The CSP script as drivers' games download it. |
+| `/var/www/html/replay-detail/servers.json` | The recorder labels (from `client/servers.json`); a viewer's Replay Scrubber reads it first, then `/replay-detail/<label>/info`. |
 | `/var/lib/server-replay/journals/<label>/` | Recordings, one folder per session; `session.json` gets `finished_unix` when the session ends, and the publisher writes `publish.json`. |
 | `/var/lib/server-replay/cars/` | Replay-only car data (`data.acd`) for cars the race servers carry without one, e.g. `ks_lotus_3_eleven`. Never put these in the race servers' own content: a `data.acd` there turns on checksums for that car. |
 | `/var/www/html/media/replays/` | Published replays and `index.html`. |
