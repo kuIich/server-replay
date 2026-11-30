@@ -636,9 +636,11 @@ class Recorder:
         """(status, body, extra header lines) for a GET."""
         parts = urllib.parse.urlsplit(target)
         query = urllib.parse.parse_qs(parts.query)
-        if parts.path == '/info':
+        # Apache's <Location "/replay-detail/RAC1"> + ProxyPass ".../" forwards "/replay-detail/RAC1/info" as "//info"
+        path = '/' + parts.path.strip('/')
+        if path == '/info':
             return 200, json.dumps(self.live_info()).encode(), 'Content-Type: application/json\r\n'
-        if parts.path == '/live':
+        if path == '/live':
             try:
                 seconds = float((query.get('seconds') or [LIVE_DEFAULT_S])[0])
             except ValueError:

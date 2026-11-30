@@ -128,6 +128,8 @@ async def over_http(rec, t0):
         assert st == 400, st
         st, _, _ = await loop.run_in_executor(None, get, '/nothing')
         assert st == 404, st
+        st, _, body = await loop.run_in_executor(None, get, '//info')      # what Apache's ProxyPass forwards
+        assert st == 200 and json.loads(body)['label'] == 'T', (st, body[:80])
         st, _, body = await loop.run_in_executor(None, get, '/live?seconds=10&from=before')
         assert st == 200, st
 
