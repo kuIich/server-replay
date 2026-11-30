@@ -93,7 +93,7 @@ picks the recorder whose `udp_port` is the server it is on (and whose track agre
 `/replay-detail/<label>/live?seconds=60`: the last minute of the running session as an `.acreplay` (every entry-list
 slot, 60 ms frames, generic wheels, no CSP section) with headers `X-Replay-End-Age-Ms`, `X-Replay-Frames` and
 `X-Replay-Interval-Ms`. The recorder builds it from the journal on disk in a worker thread, one at a time (429 while
-busy, 503 when nothing is recorded). About 1 MB per 10 cars per 20 s per viewer. No Apache change: the existing
+busy, 503 when nothing is recorded). Every entry-list slot is written (the app matches the file to its own car list), so a 60 s window is about 0.3 MB per slot: 8 MB for a 28-slot server, built in 0.3 s (measured 30 Nov on a RAC1 race journal). At the default 20 s cadence that is about 0.4 MB/s per viewer. No Apache change: the existing
 `<Location>` proxies GETs as well. A new label needs a line in `client/servers.json` and a deploy (`push.sh` installs
 it). `tests/test_live.py` checks the endpoints; `apps/lua/RacingSuite/tools/check_sources.py` the app side.
 
