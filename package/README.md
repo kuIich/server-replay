@@ -30,6 +30,31 @@ Needs Python 3.8 or newer (no extra packages) or Docker. Viewers need Content Ma
    Content Manager" link for each one with a session. The link is
    `acmanager://race/online/join?ip=<your host>&httpPort=9780` (9781 for server 2, and so on).
 
+## The servers page
+
+`http://<your host>:9799/servers` is a page to show people: a card for every server with two buttons,
+**Join** (the race server itself) and **Spectate** (its mirror, when a session is under way). Each card shows
+what ACSM last set the server up for: the event name, track, drivers and up to three of its cars. It updates
+itself every 15 seconds.
+
+Everything the page loads is under `/servers/`, so it can sit on your own site as `https://club.example/servers`:
+have your web server or tunnel pass the path `/servers` (and what is below it) on to port 9799, unchanged.
+Nothing else on that port, the settings page included, is reachable that way. It is on at first; the
+**Servers page** box on the settings page switches it off (everything under `/servers` then answers "not
+found").
+
+- **Car pictures** are the skin previews (`preview.jpg`) of the cars uploaded to ACSM, the skin of the first
+  entry of each car. A car without previews on the server (most Kunos cars) is left out. If no pictures show,
+  set `content_dir` in `spectator.ini` to the folder that holds `cars/`.
+- **Logo**: the picture your ACSM pages use for the navigation bar, when Server Options, Custom CSS has
+  `.navbar-brand { background-image: url(https://...) }`. Or set `logo = https://...` in the server's section
+  of `spectator.ini`. Without one the card shows the server's label. The page is dark: use a logo that reads on
+  a dark background.
+- **Names**: a server name like `[RAC1] Race - https://club.example - Pacers at Tremblant` is shown as the
+  group "Race" and the title "Pacers at Tremblant"; the bracket and the link are dropped.
+- **Title**: `page_title` in `spectator.ini` (default "Race servers").
+- **Join** uses the race server's own HTTP port, which viewers must be able to reach as drivers already do.
+
 ## Switching servers on and off
 
 The settings page is `http://<your host>:9799/admin`. It asks for a password (any user name): the one in
@@ -56,7 +81,8 @@ Every car update is passed on the moment the race server receives it, unless you
 
 - When the session changes (practice, qualifying, race) viewers are told and disconnected; they use the link
   again.
-- A viewer's own car is visible to that viewer and solid: a race car that pits into the same box touches it.
+- A viewer's own car is visible to that viewer only, and race cars pass through it (needs Custom Shaders Patch
+  in the viewer's game; without it a race car that pits into the same box touches it).
 - Wheel rotation is worked out from speed, and each car is shown late by its own driver's ping.
 
 ## Settings

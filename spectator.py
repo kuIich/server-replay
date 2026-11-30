@@ -39,6 +39,7 @@ import html
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -46,6 +47,7 @@ import sys
 import time
 import types
 import urllib.parse
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -99,6 +101,50 @@ def server_key(server_dir, root):
     """The name a server has in spectator.ini and settings.json: its folder (SERVER_00), or `server` for a
     single-server installation."""
     return 'server' if os.path.abspath(server_dir) == os.path.abspath(root) else os.path.basename(server_dir)
+
+
+def pretty(ident):
+    """A content folder name as words: ks_laguna_seca -> Laguna Seca."""
+    words = re.sub(r'[_\-]+', ' ', re.sub(r'^ks_', '', ident or '')).split()
+    return ' '.join(w if w != w.lower() or w[:1].isdigit() else w.capitalize() for w in words)
+
+
+def split_name(name):
+    """(group, title) of a server name for the servers page. ACSM names are often
+    "[RAC1] Race - https://club.example - Pacers at Tremblant": the part in brackets and links are dropped, the
+    first part is the group, the rest the title. A plain name is all title."""
+    parts = [p.strip() for p in re.sub(r'\s*-?\s*https?://\S+\s*-?\s*', ' - ', name or '').split(' - ')]
+    parts = [p for p in parts if p]
+    if not parts:
+        return '', name or ''
+    first = re.sub(r'^\[[^\]]*\]\s*', '', parts[0])
+    if len(parts) == 1:
+        return '', first or parts[0]
+    return first, ' - '.join(parts[1:])
+
+
+def content_dir(server_dir, opts):
+    """The folder with the cars a server was given (cars/<car>/skins/<skin>/preview.jpg), or None. ACSM in
+    Docker links a server's content to a path inside the container; then the usual places outside are tried."""
+    acsm = opts.acsm or server_dir
+    for d in (getattr(opts, 'content', None), os.path.join(server_dir, 'assetto', 'content'),
+              os.path.join(acsm, 'assetto', 'content'), os.path.join(os.path.dirname(acsm), 'assetto', 'content')):
+        if d and os.path.isdir(os.path.join(d, 'cars')):
+            return os.path.realpath(d)
+    return None
+
+
+def acsm_logo(server_dir):
+    """The logo ACSM's own pages of this server show: the picture its custom CSS gives the navigation bar's
+    brand (Server Options, Custom CSS: `.navbar-brand { background-image: url(https://...) }`), or None."""
+    try:
+        with open(os.path.join(server_dir, 'store.json', 'server_options.json'), encoding='utf8') as f:
+            css = json.load(f).get('CustomCSS') or ''
+    except (OSError, ValueError, AttributeError):
+        return None
+    m = re.search(r'\.navbar-brand\s*\{[^}]*?background(?:-image)?\s*:[^;}]*?url\(\s*["\']?(https?://[^"\')\s]+)',
+                  css)
+    return m.group(1) if m else None
 
 
 def default_iface():
@@ -206,6 +252,77 @@ class Server:
         self.rec_tasks, self.rec_servers = [], []
         self.mir_tasks, self.mir_servers = [], []
         self.error = None
+        self.logo = own.get('logo') or None
+        self.content = content_dir(server_dir, opts)
+        self.info = None            # the race server's /INFO, asked every few seconds; None: it does not answer
+        self.event_stamp = self.event_now = None
+
+    # ---- what the servers page shows ----------------------------------------------------------------
+    def car_image(self, model, skin):
+        """The address on the status port of a picture of this car: the skin of the entry list, or the first
+        skin that has a preview. None when the server was given no pictures of it."""
+        if not self.content or not model or '/' in model or '\\' in model:
+            return None
+        skins = os.path.join(self.content, 'cars', model, 'skins')
+        try:
+            names = sorted(os.listdir(skins))
+        except OSError:
+            return None
+        for name in ([skin] if skin in names else []) + names:
+            if os.path.isfile(os.path.join(skins, name, 'preview.jpg')):
+                return '/servers/car/%s/%s.jpg' % (urllib.parse.quote(model, safe=''), urllib.parse.quote(name, safe=''))
+        return None
+
+    def event(self):
+        """What ACSM last set this server up for, from its files (read again when they change)."""
+        cfg_dir = os.path.join(self.dir, 'assetto', 'cfg')
+        files = [os.path.join(cfg_dir, 'server_cfg.ini'), os.path.join(cfg_dir, 'entry_list.ini'),
+                 os.path.join(self.dir, 'store.json', 'server_options.json')]
+        stamp = []
+        for f in files:
+            try:
+                stamp.append(os.stat(f).st_mtime_ns)
+            except OSError:
+                stamp.append(0)
+        if stamp == self.event_stamp:
+            return self.event_now
+        cfg = server_cfg(self.dir)
+        name = cfg.get('NAME') or self.name
+        group, title = split_name(name)
+        entries = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            entries.read(files[1], encoding='utf8')
+        except (configparser.Error, UnicodeDecodeError):
+            pass
+        skins = {}                  # car -> the skin of its first entry; cars in the order of the entry list
+        for sec in entries.sections():
+            model = entries[sec].get('MODEL')
+            if model:
+                skins.setdefault(model, entries[sec].get('SKIN') or '')
+        models = list(skins) + [c for c in (cfg.get('CARS') or '').split(';') if c and c not in skins]
+        cars = [dict(model=m, name=pretty(m), image=self.car_image(m, skins.get(m))) for m in models]
+        try:
+            slots = int(cfg.get('MAX_CLIENTS') or 0)
+        except ValueError:
+            slots = 0
+        ev = dict(name=name, group=group, title=title, logo=self.logo or acsm_logo(self.dir),
+                  track=pretty((cfg.get('TRACK') or '').rsplit('/', 1)[-1]), layout=pretty(cfg.get('CONFIG_TRACK')),
+                  cars=cars, slots=slots, locked=bool(cfg.get('PASSWORD')))
+        ev['sig'] = hashlib.sha256(json.dumps(ev, sort_keys=True).encode()).hexdigest()[:12]
+        self.event_stamp, self.event_now = stamp, ev
+        return ev
+
+    def ask_info(self):
+        """The race server's /INFO (runs in a thread)."""
+        if not self.http_port:
+            self.info = None
+            return
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:%d/INFO' % self.http_port, timeout=3) as r:
+                info = json.loads(r.read().decode('utf8', 'replace'))
+            self.info = info if isinstance(info, dict) else None
+        except (OSError, ValueError):
+            self.info = None
 
     # ---- recorder ---------------------------------------------------------------------------------
     async def start_recorder(self):
@@ -352,12 +469,14 @@ class Spectator:
             return {}
         if 'delay' in d:
             self.opts.delay = clean_delay(d['delay'], self.opts.delay)
+        if 'servers_page' in d:
+            self.opts.servers_page = bool(d['servers_page'])
         return d.get('servers', {}) if isinstance(d.get('servers'), dict) else {}
 
     def save_settings(self):
         tmp = self.settings_path + '.tmp'
         with open(tmp, 'w', encoding='utf8') as f:
-            json.dump(dict(delay=self.opts.delay, servers={s.key: s.settings for s in self.servers}), f, indent=1)
+            json.dump(dict(delay=self.opts.delay, servers_page=self.opts.servers_page, servers={s.key: s.settings for s in self.servers}), f, indent=1)
         os.replace(tmp, self.settings_path)
 
     async def start(self):
@@ -373,7 +492,8 @@ class Spectator:
         except PermissionError:
             raise SystemExit('Reading network packets was refused: run this as root (sudo), or give Python the '
                              'CAP_NET_RAW capability. In Docker the container needs cap_add: NET_RAW.')
-        self.tasks += [asyncio.ensure_future(self.flusher()), asyncio.ensure_future(self.keeper())]
+        self.tasks += [asyncio.ensure_future(self.flusher()), asyncio.ensure_future(self.keeper()),
+                       asyncio.ensure_future(self.watcher())]
         port = o.port_base + 99
         try:
             await asyncio.start_server(self.on_http, o.bind, port)
@@ -394,6 +514,14 @@ class Spectator:
                         j.flush()
                     except (OSError, ValueError):
                         pass
+
+    async def watcher(self):
+        """Asks every race server whether it runs and how many drivers it has, for the servers page."""
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.gather(*(loop.run_in_executor(None, s.ask_info) for s in self.servers),
+                                 return_exceptions=True)
+            await asyncio.sleep(10)
 
     async def keeper(self):
         """Tidies the recordings folder. A recording that was not kept (no `recorded` file) goes keep_hours
@@ -452,7 +580,9 @@ class Spectator:
             host = self.opts.public_host or hdr.get('host', '').rsplit(':', 1)[0] or 'this-host'
             host = ''.join(c for c in host if c.isalnum() or c in '.-[]:')
             status, kind, out, extra = await self.respond(method, path, hdr, body, host)
-            writer.write(('HTTP/1.1 %s\r\nContent-Type: %s\r\nCache-Control: no-store\r\nConnection: close\r\n'
+            if 'Cache-Control:' not in extra:
+                extra += 'Cache-Control: no-store\r\n'
+            writer.write(('HTTP/1.1 %s\r\nContent-Type: %s\r\nConnection: close\r\n'
                           'Content-Length: %d\r\n%s\r\n' % (status, kind, len(out), extra)).encode() + out)
             await writer.drain()
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, asyncio.LimitOverrunError, OSError, IndexError,
@@ -483,6 +613,16 @@ class Spectator:
             return '200 OK', 'application/json', json.dumps(self.status(host)).encode(), ''
         if path == '/' and method == 'GET':
             return '200 OK', text, self.page(host).encode('utf8'), ''
+        if (path == '/servers' or path.startswith('/servers/')) and not self.opts.servers_page:
+            return '404 Not Found', text, b'The servers page is switched off.', ''
+        if path in ('/servers', '/servers/') and method == 'GET':
+            return '200 OK', text, self.servers_page(host).encode('utf8'), ''
+        if path == '/servers/status.json' and method == 'GET':
+            return '200 OK', 'application/json', json.dumps(self.status(host)).encode(), ''
+        if path.startswith('/servers/car/') and method == 'GET':
+            picture = self.car_file(path[13:])
+            if picture is not None:
+                return '200 OK', 'image/jpeg', picture, 'Cache-Control: public, max-age=86400\r\n'
         if path == '/admin':
             if not self.allowed(hdr):
                 await asyncio.sleep(1.0)        # slows down guessing
@@ -507,6 +647,10 @@ class Spectator:
                 for s in self.servers:
                     if s.mirror is not None:
                         s.mirror.args.delay = delay     # at once: the picture holds or jumps by the difference
+            page_on = bool(form.get('servers_page'))
+            if page_on != self.opts.servers_page:
+                log.info('servers page switched %s', 'on' if page_on else 'off')
+                self.opts.servers_page = page_on
             for s in self.servers:
                 new = clean_settings(dict(
                     spectate=bool(form.get('spectate_' + s.key)), record=bool(form.get('record_' + s.key)),
@@ -535,7 +679,59 @@ class Spectator:
                 session=meta.get('session') if live else None, drivers=len(m.drivers) if live else 0,
                 viewers=len(m.viewers) if m is not None else 0,
                 join='acmanager://race/online/join?ip=%s&httpPort=%d' % (host, s.mirror_http)))
+            out[-1].update(event=s.event(), card=self.card(s, out[-1], host))
         return dict(version=VERSION, delay_s=self.opts.delay, servers=out)
+
+    def car_file(self, rest):
+        """The picture behind /servers/car/<car>/<skin>.jpg, or None."""
+        parts = [urllib.parse.unquote(p) for p in rest.split('/')]
+        if len(parts) != 2 or not parts[1].endswith('.jpg'):
+            return None
+        model, skin = parts[0], parts[1][:-4]
+        if any(not p or p.startswith('.') or '/' in p or '\\' in p or '\0' in p for p in (model, skin)):
+            return None
+        for content in sorted({s.content for s in self.servers if s.content}):
+            f = os.path.join(content, 'cars', model, 'skins', skin, 'preview.jpg')
+            try:
+                if os.path.isfile(f) and os.path.getsize(f) <= 8 << 20:
+                    with open(f, 'rb') as fh:
+                        return fh.read()
+            except OSError:
+                pass
+        return None
+
+    def card(self, s, st, host):
+        """The changing parts of a server's card on the servers page: the page shows them, and its script
+        puts them in again from /status.json every few seconds."""
+        info, ev = s.info, s.event()
+        online = info is not None
+        kind = None
+        if online:
+            try:
+                kind = {1: 'PRACTICE', 2: 'QUALIFY', 3: 'RACE'}.get(info['sessiontypes'][info['session']])
+            except (KeyError, IndexError, TypeError):
+                pass
+        clients = int(info.get('clients') or 0) if online else 0
+        slots = int(info.get('maxclients') or 0) if online else ev['slots']
+        watch = st['join'] if st['spectate'] and st['live'] else None
+        if not online:
+            note = 'This server is not running right now.'
+        elif watch:
+            note = ''
+        elif not st['spectate']:
+            note = 'Spectating is switched off for this server.'
+        elif st['error']:
+            note = 'Spectating is not available right now.'
+        else:
+            note = 'Spectating opens when the session is under way.'
+        return dict(
+            sig=ev['sig'], online=online,
+            chip=SESSION_WORDS.get(kind, 'Online') if online else 'Offline',
+            state='off' if not online else 'race' if kind == 'RACE' else 'on',
+            drivers='%d / %d' % (clients, slots) if slots else str(clients),
+            viewers=st['viewers'], note=note, watch=watch,
+            join='acmanager://race/online/join?ip=%s&httpPort=%d' % (host, s.http_port)
+            if online and s.http_port else None)
 
     STYLE = ('<style>body{font:16px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:64rem;padding:0 1rem;'
              'color:#222;background:#fff}td,th{padding:.45rem .8rem;text-align:left;border-bottom:1px solid #ddd;'
@@ -558,6 +754,80 @@ class Spectator:
                                                  s['drivers'], '' if s['drivers'] == 1 else 's')
         return 'no session right now'
 
+    PAGE_STYLE = """<style>
+:root{--bg:#0b0e13;--card:#141a22;--line:#242d39;--text:#eef2f6;--dim:#93a0b0;--teal:#00b4c5;--mint:#aed9cc;
+--green:#7fd18b;--blue:#009fe3;--red:#ff5a4d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+background-image:radial-gradient(60rem 30rem at 85% -10rem,#11303a 0,transparent 70%)}
+.wrap{max-width:82rem;margin:0 auto;padding:2.5rem 1rem 3rem}
+header{display:flex;flex-wrap:wrap;gap:1rem 2.5rem;align-items:flex-end;margin-bottom:2rem}
+.flag{width:3.2rem;height:2.6rem;transform:skewX(-12deg);flex:none;margin:0 .2rem .35rem .4rem;
+background:conic-gradient(var(--blue) 25%,transparent 0 50%,var(--blue) 0 75%,transparent 0) 0 0/1.3rem 1.3rem}
+h1{font-size:clamp(1.9rem,4.5vw,3rem);line-height:1;margin:0;font-style:italic;font-weight:800;
+text-transform:uppercase;letter-spacing:-.01em;text-wrap:balance}
+.brand{display:flex;align-items:flex-end;gap:.6rem}
+.how{margin:0;color:var(--dim);max-width:44rem;font-size:.95rem;flex:1 1 22rem}
+.how b{color:var(--text);font-weight:600}
+.grid{display:grid;gap:1.25rem;grid-template-columns:repeat(auto-fill,minmax(min(100%,23rem),1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;
+flex-direction:column;transition:border-color .2s,transform .2s}
+.card:hover{border-color:#3a4a5c;transform:translateY(-2px)}
+.shot{position:relative;aspect-ratio:16/8.5;overflow:hidden;
+background:linear-gradient(135deg,#1b2430,#10151c)}
+.cars{position:absolute;inset:0 -9%;display:flex;gap:3px}
+.car{flex:1 1 0;min-width:0;overflow:hidden;transform:skewX(-12deg);transition:flex-grow .35s ease}
+.car img{width:100%;height:100%;object-fit:cover;display:block;transform:skewX(12deg) scale(1.2)}
+.cars:hover .car:hover{flex-grow:2.2}
+.cars.n1{inset:0}.cars.n1 .car{transform:none}.cars.n1 img{transform:none}
+.shade{position:absolute;inset:0;pointer-events:none;
+background:linear-gradient(180deg,rgba(8,11,15,.94) 0,rgba(8,11,15,.7) 20%,rgba(8,11,15,0) 48%,rgba(8,11,15,0) 66%,
+rgba(20,26,34,.95) 100%)}
+.logo{position:absolute;left:.9rem;top:.8rem;height:2rem;max-width:62%;object-fit:contain;object-position:left;
+filter:drop-shadow(0 1px 6px rgba(0,0,0,.6))}
+span.logo{height:auto;font-style:italic;font-weight:800;font-size:1.4rem;letter-spacing:.02em}
+.chip{position:absolute;right:.8rem;top:.8rem;display:flex;align-items:center;gap:.45rem;padding:.2rem .7rem;
+border-radius:99px;font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;
+background:rgba(8,11,15,.72);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(6px)}
+.chip::before{content:"";width:.5rem;height:.5rem;border-radius:50%;background:var(--green);
+box-shadow:0 0 0 0 rgba(127,209,139,.6);animation:beat 2s infinite}
+.chip.race{background:var(--red);border-color:var(--red);color:#fff}.chip.race::before{background:#fff}
+.chip.off{color:var(--dim)}.chip.off::before{background:#5b6675;animation:none}
+@keyframes beat{70%{box-shadow:0 0 0 .45rem rgba(127,209,139,0)}100%{box-shadow:0 0 0 0 rgba(127,209,139,0)}}
+.more{position:absolute;right:.8rem;bottom:.6rem;font-size:.78rem;color:var(--text);
+text-shadow:0 1px 4px #000;font-weight:600}
+.body{padding:1rem 1.1rem 1.15rem;display:flex;flex-direction:column;gap:.5rem;flex:1}
+.group{margin:0;font-size:.78rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--teal)}
+h2{margin:0;font-size:1.25rem;line-height:1.25;font-weight:700;text-wrap:balance}
+.meta{margin:0;color:var(--dim);font-size:.9rem;display:flex;flex-wrap:wrap;gap:.15rem 1.1rem}
+.meta b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;margin-top:auto;padding-top:.6rem}
+.btn{display:block;text-align:center;padding:.62rem .5rem;border-radius:9px;font-weight:700;text-decoration:none;
+letter-spacing:.02em;border:1.5px solid var(--teal);transition:background .15s,color .15s,filter .15s}
+.join{background:var(--teal);color:#04161a}.join:hover{filter:brightness(1.12)}
+.watch{color:var(--mint);border-color:#3f6e6c}.watch:hover{background:rgba(0,180,197,.14);border-color:var(--teal)}
+.btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.btn[aria-disabled=true]{background:none;color:#586473;border-color:var(--line);cursor:not-allowed;filter:none}
+.note{margin:0;font-size:.8rem;color:var(--dim);min-height:1.2rem}
+.card.down .cars{filter:grayscale(.85) brightness(.6)}
+footer{margin-top:2.2rem;color:#5b6675;font-size:.8rem}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>"""
+
+    PAGE_SCRIPT = """<script>
+function link(a,href){if(href){a.href=href;a.removeAttribute('aria-disabled')}
+else{a.removeAttribute('href');a.setAttribute('aria-disabled','true')}}
+async function tick(){try{
+const d=await(await fetch('/servers/status.json',{cache:'no-store'})).json();
+for(const s of d.servers){const el=document.querySelector('[data-key="'+s.key+'"]'),c=s.card;if(!el)continue;
+if(el.dataset.sig!==c.sig){location.reload();return}
+const q=n=>el.querySelector('[data-'+n+']');
+el.classList.toggle('down',!c.online);q('chip').textContent=c.chip;q('chip').className='chip '+c.state;
+q('drivers').textContent=c.drivers;q('viewers').textContent=c.viewers;q('note').textContent=c.note;
+link(q('join'),c.join);link(q('watch'),c.watch)}}catch(e){}}
+setInterval(tick,15000);
+</script>"""
+
     def page(self, host):
         rows = []
         for s in self.status(host)['servers']:
@@ -571,10 +841,62 @@ class Spectator:
         return self.head('Watch a race') + (
             '<p>Watch a running session in your own game%s, without taking a place on the '
             'race server. You need Assetto Corsa with Content Manager, and the track and cars of the session. Your '
-            'car stays in the pits; nobody sees it. When the session changes you are disconnected: use the link '
-            'again.</p>%s<p><small>RAC spectator %s</small></p></html>' % (
+            'car is yours alone: nobody sees it, and the race cars pass through it. When the session changes you '
+            'are disconnected: use the link again.</p>%s%s'
+            '<p><small>RAC spectator %s</small></p></html>' % (
                 ', about %g seconds behind' % self.opts.delay if self.opts.delay >= 0.5 else ', live',
-                table, html.escape(VERSION)))
+                table, '<p><a href="/servers">All servers, with pictures</a></p>' if self.opts.servers_page else '',
+                html.escape(VERSION)))
+
+    def servers_page(self, host):
+        """The servers page, /servers: a card per server with Join and Spectate. Everything it loads is under
+        /servers/, so that a web server or tunnel can pass on that one path and nothing else."""
+        esc = html.escape
+        cards = []
+        for s in self.status(host)['servers']:
+            ev, c = s['event'], s['card']
+            shown = [car for car in ev['cars'] if car['image']][:3]
+            rest = len(ev['cars']) - len(shown)
+            pictures = ''.join('<div class="car"><img loading="lazy" src="%s" alt="%s" title="%s"></div>' % (
+                esc(car['image'], quote=True), esc(car['name'], quote=True), esc(car['name'], quote=True))
+                for car in shown)
+            logo = '<img class="logo" src="%s" alt="%s">' % (esc(ev['logo'], quote=True), esc(s['label'], quote=True)) \
+                if ev['logo'] else '<span class="logo">%s</span>' % esc(s['label'])
+            more = '<span class="more">+%d more car%s</span>' % (rest, '' if rest == 1 else 's') \
+                if rest > 0 and shown else ''
+            if not shown and ev['cars']:
+                more = '<span class="more">%s</span>' % esc(', '.join(car['name'] for car in ev['cars'][:3]) + (
+                    ' +%d' % (len(ev['cars']) - 3) if len(ev['cars']) > 3 else ''))
+
+            def button(kind, text, href):
+                return '<a class="btn %s" data-%s %s>%s</a>' % (
+                    kind, kind, 'href="%s"' % esc(href, quote=True) if href else 'aria-disabled="true"', text)
+            track = ' &middot; '.join(esc(x) for x in (ev['track'], ev['layout']) if x)
+            cards.append(
+                '<article class="card%s" data-key="%s" data-sig="%s"><div class="shot">'
+                '<div class="cars n%d">%s</div><div class="shade"></div>%s'
+                '<span class="chip %s" data-chip>%s</span>%s</div><div class="body">'
+                '<p class="group">%s</p><h2>%s</h2>'
+                '<p class="meta"><span>%s%s</span><span><b data-drivers>%s</b> drivers</span>'
+                '<span><b data-viewers>%d</b> watching</span></p>'
+                '<div class="actions">%s%s</div><p class="note" data-note>%s</p></div></article>' % (
+                    '' if c['online'] else ' down', esc(s['key'], quote=True), c['sig'], len(shown), pictures, logo,
+                    c['state'], esc(c['chip']), more,
+                    esc(' · '.join(x for x in (s['label'], ev['group']) if x)), esc(ev['title']),
+                    track, ' &#128274;' if ev['locked'] else '', esc(c['drivers']), c['viewers'],
+                    button('join', 'Join', c['join']), button('watch', 'Spectate', c['watch']), esc(c['note'])))
+        title = esc(self.opts.page_title)
+        return (
+            '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
+            'initial-scale=1"><meta name="color-scheme" content="dark"><title>%s</title>%s'
+            '<div class="wrap"><header><div class="brand"><div class="flag"></div><h1>%s</h1></div>'
+            '<p class="how"><b>Join</b> takes a place on the grid. <b>Spectate</b> opens the same session in your '
+            'own game%s without taking a place: your car is yours alone and the race cars pass through it. '
+            'Both open in Content Manager and need the track and cars of the session.</p></header>'
+            '<main class="grid">%s</main><footer>RAC spectator %s</footer></div>%s</html>' % (
+                title, self.PAGE_STYLE, title,
+                ', about %g seconds behind,' % self.opts.delay if self.opts.delay >= 0.5 else ', live,',
+                ''.join(cards) or '<p>No servers found.</p>', esc(VERSION), self.PAGE_SCRIPT))
 
     def admin_page(self, host):
         rows = []
@@ -602,7 +924,11 @@ class Spectator:
             '<p><label>Delay for viewers: <input type="number" name="delay" min="0" max="%g" step="0.5" value="%g" '
             'style="width:5rem;font:inherit"> seconds</label><br><small>0 = live: every car update is passed on the '
             'moment it arrives. A delay keeps viewers that far behind, on all servers, for leagues that do not want '
-            'drivers to be fed live information.</small></p><button type="submit">Save</button></form>'
+            'drivers to be fed live information.</small></p>'
+            '<p><label><input type="checkbox" name="servers_page" value="1"%s> Servers page</label> '
+            '<a href="/servers">/servers</a><br><small>A card per server with Join and Spectate buttons, for '
+            'people to find the servers. Off: the page and everything under /servers answer &ldquo;not '
+            'found&rdquo;.</small></p><button type="submit">Save</button></form>'
             '<p><b>Spectate</b>: people can watch this server through its mirror (links on the '
             '<a href="/">status page</a>). Switching it off disconnects whoever is watching.</p>'
             '<p><b>Record</b>: recordings of the ticked session types are kept when the session ends (%s; kept %s). '
@@ -610,7 +936,8 @@ class Spectator:
             'mirror and go %g hours after their session.</p>'
             '<p class="dim">A server with neither ticked is left alone entirely. Settings are saved in '
             '<code>%s</code> and survive a restart.</p><p><small>RAC spectator %s</small></p></html>' % (
-                self.token, ''.join(rows), MAX_DELAY_S, self.opts.delay, hook, keep, self.opts.keep_hours,
+                self.token, ''.join(rows), MAX_DELAY_S, self.opts.delay,
+                ' checked' if self.opts.servers_page else '', hook, keep, self.opts.keep_hours,
                 html.escape(self.settings_path), html.escape(VERSION)))
 
 
@@ -647,6 +974,9 @@ def options():
     o.foreign_journals = bool(c.get('journals_dir'))
     o.on_recorded = c.get('on_recorded') or None
     o.admin_password = c.get('admin_password') or None
+    o.page_title = c.get('page_title') or 'Race servers'
+    o.servers_page = True           # the settings page switches it; what it stored wins
+    o.content = c.get('content_dir') or None
     for extra in (c.get('python_path') or '').split(os.pathsep):
         if extra and extra not in sys.path:
             sys.path.append(extra)      # after our own folder: for the tools `on_recorded` belongs to

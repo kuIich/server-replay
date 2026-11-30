@@ -132,6 +132,93 @@ async def check_miniws():
     print('miniws: text, fragmented, large and binary messages; ping answered; close ends the loop')
 
 
+def test_page():
+    """The servers page: names, logo, car pictures and the buttons, from a made-up ACSM folder."""
+    try:
+        import spectator
+    except ImportError as e:
+        print('servers page: skipped (%s; the spectator runs on Linux)' % e)
+        return
+    assert spectator.split_name('[RAC1] Race - https://x.example - Pacers at Tremblant') == \
+        ('Race', 'Pacers at Tremblant')
+    assert spectator.split_name('[RAC6] Rally- https://x.example - Group-C and TA') == ('Rally', 'Group-C and TA')
+    assert spectator.split_name('My server') == ('', 'My server')
+    assert spectator.split_name('A - B - C') == ('A', 'B - C')
+    assert spectator.pretty('ks_laguna_seca') == 'Laguna Seca' and spectator.pretty('mt-tremblant_69') == 'Mt Tremblant 69'
+    assert spectator.pretty(None) == ''
+    tmp = tempfile.mkdtemp()
+    try:
+        d = os.path.join(tmp, 'servers', 'SERVER_00')
+        os.makedirs(os.path.join(d, 'assetto', 'cfg'))
+        os.makedirs(os.path.join(d, 'store.json'))
+        open(os.path.join(d, 'config.yml'), 'w').close()
+        with open(os.path.join(d, 'assetto', 'cfg', 'server_cfg.ini'), 'w') as f:
+            f.write('[SERVER]\nNAME=[S1] Cup - https://x.example - Round <1>\nHTTP_PORT=1\nMAX_CLIENTS=20\n'
+                    'CARS=car_a;car_b;car_c\nTRACK=csp/3465/../ks_some_track\nCONFIG_TRACK=gp\nPASSWORD=\n')
+        with open(os.path.join(d, 'assetto', 'cfg', 'entry_list.ini'), 'w') as f:
+            f.write('[CAR_0]\nMODEL=car_b\nSKIN=two\n[CAR_1]\nMODEL=car_b\nSKIN=one\n[CAR_2]\nMODEL=car_a\nSKIN=gone\n')
+        with open(os.path.join(d, 'store.json', 'server_options.json'), 'w') as f:
+            json.dump(dict(CustomCSS='.navbar-brand {\r\n background-image: url(https://x.example/l.png) !important;}'), f)
+        for car, skin in (('car_a', "#1 o'neil"), ('car_b', 'one'), ('car_b', 'two')):   # car_c: no pictures
+            os.makedirs(os.path.join(tmp, 'assetto', 'content', 'cars', car, 'skins', skin))
+            with open(os.path.join(tmp, 'assetto', 'content', 'cars', car, 'skins', skin, 'preview.jpg'), 'wb') as f:
+                f.write(b'JPEG ' + skin.encode())
+        import configparser
+        opts = types.SimpleNamespace(acsm=tmp, ini=configparser.ConfigParser(), port_base=9700, journals=tmp,
+                                     data=tmp, admin_password='x', public_host=None, delay=0.0, page_title='T & T',
+                                     content=None, servers_page=True)
+        sp = spectator.Spectator(opts)
+        s = spectator.Server(0, d, opts, None)
+        sp.servers.append(s)
+        ev = s.event()
+        assert (ev['group'], ev['title'], ev['track'], ev['layout'], ev['slots']) == \
+            ('Cup', 'Round <1>', 'Some Track', 'Gp', 20), ev
+        assert ev['logo'] == 'https://x.example/l.png' and not ev['locked']
+        assert [c['model'] for c in ev['cars']] == ['car_b', 'car_a', 'car_c']       # entry list order first
+        assert ev['cars'][0]['image'] == '/servers/car/car_b/two.jpg'                         # the entry's skin
+        assert ev['cars'][1]['image'] == '/servers/car/car_a/%231%20o%27neil.jpg'             # its skin is gone: the first
+        assert ev['cars'][2]['image'] is None
+        assert s.event() is ev                                                       # not read again
+        assert sp.car_file('car_b/two.jpg') == b'JPEG two'
+        assert sp.car_file('car_a/%231%20o%27neil.jpg') == b"JPEG #1 o'neil"
+        for bad in ('car_b/..%2Ftwo.jpg', '..%2F..%2Fx/two.jpg', 'car_b/two.png', 'car_b', 'car_b/nope.jpg', '/two.jpg'):
+            assert sp.car_file(bad) is None, bad
+        async def ask(path):
+            return await sp.respond('GET', path, {}, b'', 'h.example')
+        assert 'Watch a race' in asyncio.run(ask('/'))[2].decode()                  # the status page stays
+        assert 'class="card' in asyncio.run(ask('/servers'))[2].decode()
+        assert json.loads(asyncio.run(ask('/servers/status.json'))[2])['servers'][0]['card']
+        got = asyncio.run(ask('/servers/car/car_b/two.jpg'))
+        assert got[0] == '200 OK' and got[2] == b'JPEG two' and 'max-age' in got[3]
+        assert asyncio.run(ask('/car/car_b/two.jpg'))[0].startswith('404')
+        opts.servers_page = False                   # switched off on the settings page
+        for p in ('/servers', '/servers/status.json', '/servers/car/car_b/two.jpg'):
+            assert asyncio.run(ask(p))[0].startswith('404'), p
+        assert '/servers' not in asyncio.run(ask('/'))[2].decode()
+        sp.save_settings()                          # kept over a restart
+        opts.servers_page = True
+        sp.load_settings()
+        assert opts.servers_page is False
+        opts.servers_page = True
+        page = sp.servers_page('h.example')                   # the race server does not answer
+        assert 'T &amp; T' in page and 'Round &lt;1&gt;' in page and 'https://x.example/l.png' in page
+        assert page.count('aria-disabled="true"') == 2 and 'not running' in page and 'class="card down"' in page
+        assert page.count('<div class="car">') == 2 and '+1 more car<' in page
+        s.info = dict(clients=3, maxclients=20, session=1, sessiontypes=[1, 3])
+        st = sp.status('h.example')['servers'][0]
+        assert st['card']['join'] == 'acmanager://race/online/join?ip=h.example&httpPort=1'
+        assert st['card']['watch'] is None and st['card']['chip'] == 'Race' and st['card']['drivers'] == '3 / 20'
+        assert st['card']['state'] == 'race' and 'under way' in st['card']['note']
+        json.dumps(st)
+        time.sleep(0.01)
+        with open(os.path.join(d, 'assetto', 'cfg', 'server_cfg.ini'), 'a') as f:
+            f.write('\n')
+        assert s.event() is not ev and s.event()['sig'] == ev['sig']                # read again; nothing changed
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print('servers page: names, logo from ACSM, car pictures, buttons')
+
+
 def test_discovery():
     try:
         import spectator
@@ -428,6 +515,7 @@ def main():
     test_filter()
     asyncio.run(check_miniws())
     test_discovery()
+    test_page()
     asyncio.run(check_mirror())
     asyncio.run(check_direct())
     print('ok')

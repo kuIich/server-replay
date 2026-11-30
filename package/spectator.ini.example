@@ -9,6 +9,11 @@
 ;max_viewers = 30
 ; the host name or address viewers reach this machine by, for the join links on the status page
 ;public_host = race.example.org
+; the heading of the servers page
+;page_title = Race servers
+; where the cars' pictures are (the folder with cars/<car>/skins/<skin>/preview.jpg), when the servers page
+; shows none: by default the servers' assetto/content
+;content_dir = /home/assetto/server-manager/assetto/content
 ; address to listen on
 ;bind = 0.0.0.0
 ; network interface the drivers' packets arrive on (default: the one of the default route)
@@ -36,3 +41,5 @@
 ;[SERVER_00]
 ; the name of its recordings folder and what on_recorded is given (default: server1, server2, ...)
 ;label = RAC1
+; its logo on the servers page (default: the navigation bar picture of its ACSM Custom CSS, if any)
+;logo = https://club.example/logo-server1.png
