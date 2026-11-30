@@ -130,6 +130,8 @@ async def over_http(rec, t0):
         assert st == 404, st
         st, _, body = await loop.run_in_executor(None, get, '//info')      # what Apache's ProxyPass forwards
         assert st == 200 and json.loads(body)['label'] == 'T', (st, body[:80])
+        st, h2, _ = await loop.run_in_executor(None, get, '//live?seconds=10')
+        assert st == 200 and int(h2['x-replay-frames']) == int(10.0 / DT) + 1, st
         st, _, body = await loop.run_in_executor(None, get, '/live?seconds=10&from=before')
         assert st == 200, st
 
@@ -155,7 +157,7 @@ def main():
         rec.journal = w
         rec.connected = {0: 'Alice', 1: 'Bob'}
         asyncio.run(over_http(rec, t0))
-        assert rec.live_served == 3, rec.live_served
+        assert rec.live_served == 4, rec.live_served
         w.close()
     finally:
         shutil.rmtree(folder, ignore_errors=True)

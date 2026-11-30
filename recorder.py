@@ -634,10 +634,11 @@ class Recorder:
     # ---- live window for viewers ----------------------------------------------------------------
     async def handle_get(self, target):
         """(status, body, extra header lines) for a GET."""
-        parts = urllib.parse.urlsplit(target)
-        query = urllib.parse.parse_qs(parts.query)
-        # Apache's <Location "/replay-detail/RAC1"> + ProxyPass ".../" forwards "/replay-detail/RAC1/info" as "//info"
-        path = '/' + parts.path.strip('/')
+        # Apache's <Location "/replay-detail/RAC1"> + ProxyPass ".../" forwards "/replay-detail/RAC1/info" as "//info",
+        # which urlsplit would read as a host name: split the path and the query by hand.
+        raw_path, _, raw_query = target.partition('?')
+        query = urllib.parse.parse_qs(raw_query)
+        path = '/' + raw_path.strip('/')
         if path == '/info':
             return 200, json.dumps(self.live_info()).encode(), 'Content-Type: application/json\r\n'
         if path == '/live':
