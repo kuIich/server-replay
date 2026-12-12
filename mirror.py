@@ -81,6 +81,7 @@ PROTOCOL_VERSION = 202
 # local car in an online game. The same call AssettoServer's client script and its FastTravel plugin make.
 # CSP runs a server's scripts only when the track name carries a minimum CSP version (track_options), and the
 # section header must be written as [SCRIPT_...] (CSP numbers it; a name of our own was not run, 16 Nov 2026).
+SCAN_LAST = 8              # journals (by name) the live mirror considers when it looks for the newest
 SCRIPTS_MIN_CSP = 2144
 VIEWER_SCRIPT_PATH = '/rac-mirror-viewer.lua'
 VIEWER_SCRIPT = """-- RAC mirror: the viewer's own car stays visible but passes through every other car.
@@ -464,10 +465,19 @@ class Mirror:
             names = sorted(n for n in os.listdir(base) if re.match(r'\d{8}-\d{6}_', n))
         except OSError:
             names = []
-        if names:                   # only the newest: an older journal without an end is a leftover
-            meta = read_meta(os.path.join(base, names[-1]))
-            if meta is not None and 'finished_unix' not in meta:
-                newest = (os.path.join(base, names[-1]), meta)
+        # Only the newest: an older journal without an end is a leftover. Newest by when the recorder opened it,
+        # not by name: a name carries the session's announced start, which can lie ahead (on 6 Dec 2026 a
+        # race announced at 19:05:22 and then at 19:03:23 left a finished "190522" journal that sorted after
+        # the real race and hid it for the whole race). The last few names are enough to look at.
+        found = []
+        for name in names[-SCAN_LAST:]:
+            meta = read_meta(os.path.join(base, name))
+            if meta is not None:
+                found.append((float(meta.get('opened_unix') or meta.get('start_unix') or 0), name, meta))
+        if found:
+            _, name, meta = max(found, key=lambda x: (x[0], x[1]))
+            if 'finished_unix' not in meta:
+                newest = (os.path.join(base, name), meta)
         if newest is None:
             return
         if j is None:

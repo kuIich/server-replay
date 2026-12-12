@@ -213,6 +213,36 @@ class Recorder(recorder_mod.Recorder):
     def journal_class(self, *args, **kw):
         return DirectJournal(self.server, *args, **kw)
 
+    def match_detail(self, ip, header):
+        """An upload addressed to this server, or, when its driver is not here, to the server of this
+        installation where that driver is. The address is set per event in ACSM (the event's CSP extra
+        options, UPLOAD_URL), and an event made from another server's copy keeps that server's address: on
+        6 Dec 2026 a whole race on RAC1 uploaded to RAC6 and all of it was refused."""
+        self.detail_target = self
+        how = super().match_detail(ip, header)
+        if how is not None:
+            return how
+        for other in self.server.siblings():
+            rec = other.recorder
+            if rec is None or rec is self:
+                continue
+            how = recorder_mod.Recorder.match_detail(rec, ip, header)
+            if how is not None:
+                self.detail_target = rec
+                if not self.detail_redirected.get(other.label):
+                    log.warning('%s: detail uploads for car %s come to this server\'s address but the driver is on '
+                                '%s: stored there (the event\'s UPLOAD_URL names the wrong server)', self.server.label,
+                                header.get('car'), other.label)
+                self.detail_redirected[other.label] = self.detail_redirected.get(other.label, 0) + 1
+                return how
+        return None
+
+    def store_detail(self, ip, header, how, body):
+        target = getattr(self, 'detail_target', self)
+        if target is self:
+            return super().store_detail(ip, header, how, body)
+        return recorder_mod.Recorder.store_detail(target, ip, header, how, body)
+
     def session_recorded(self, j):
         s = self.server.settings
         kind = str(j.meta.get('session', '')).upper()
@@ -256,6 +286,7 @@ class Server:
         self.content = content_dir(server_dir, opts)
         self.info = None            # the race server's /INFO, asked every few seconds; None: it does not answer
         self.event_stamp = self.event_now = None
+        self.siblings = lambda: ()  # the other servers of the installation (set by Spectator.start)
 
     # ---- what the servers page shows ----------------------------------------------------------------
     def car_image(self, model, skin):
@@ -333,6 +364,7 @@ class Server:
             server_dir=self.dir, label=self.label, journals=self.opts.journals, dump=False,
             detail_port=self.detail_port or None, capture=self.opts.interface, publish=self.opts.on_recorded))
         rec.server = self
+        rec.detail_redirected = {}
         rec.start_capture(asyncio.get_running_loop())          # PermissionError: not root
         self.recorder = rec
         if self.detail_port:
@@ -486,6 +518,8 @@ class Spectator:
         for n, d in enumerate(server_dirs(o.acsm)):
             key = server_key(d, o.acsm)
             self.servers.append(Server(n, d, o, stored.get(key)))
+        for s in self.servers:
+            s.siblings = lambda s=s: [x for x in self.servers if x is not s]
         try:
             for s in self.servers:
                 await s.apply()

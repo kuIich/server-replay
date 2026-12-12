@@ -236,6 +236,7 @@ def journal_folder(base, stamp, suffix, start, estimated):
     return free, {}
 
 
+SUPERSEDED_S = 15     # a session announced again this soon after its journal was opened replaces that journal
 LIVE_MIN_S, LIVE_MAX_S, LIVE_DEFAULT_S = 10.0, 300.0, 60.0
 LIVE_LAG_S = 0.5                # the window ends this long ago, so its last frame has samples on both sides
 LIVE_INTERVAL_MS = 60.0         # the game's own replay rate; what the Replay Scrubber's clips have
@@ -287,6 +288,7 @@ class Recorder:
         self.args = args
         self.journal = None         # JournalWriter
         self.key = None             # identity of the session being recorded
+        self.opened = None          # (time.time(), resumed) when the journal was opened
         self.connected = {}         # car id -> driver name
         self.known = {}             # car id -> last CarInfo seen (for names when a connect was missed)
         self.samples = 0
@@ -341,7 +343,19 @@ class Recorder:
                 self.sync_drivers(drivers)
             return
         carried = [self.known[c] for c in self.connected if c in self.known]   # still driving in the next session
-        self.close_session(finished=True)
+        if (self.journal is not None and key[:3] == self.key[:3] and self.opened and not self.opened[1]
+                and time.time() - self.opened[0] < SUPERSEDED_S
+                and float(self.journal.meta.get('start_unix') or 0) > self.opened[0] + 5):
+            # ACSM announced this session twice within moments: at a race start first with a start a couple of
+            # minutes ahead (the journal's start lies after its opening), then with the real one. The first
+            # journal is dropped, not finished: kept, it was a recording of a second or less, and its folder
+            # (named after the later start) hid the real race from the mirror on 6 Dec 2026.
+            j = self.journal
+            self.close_session(finished=False)
+            shutil.rmtree(j.folder, ignore_errors=True)
+            log.info('%s announced again with another start within %d s: dropped %s', name, SUPERSEDED_S, j.folder)
+        else:
+            self.close_session(finished=True)
         stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime(start))
         suffix = '_%s_%s' % (safe(track + ('-' + layout if layout else '')), name)
         folder, old = journal_folder(os.path.join(self.args.journals, self.args.label), stamp, suffix, start, estimated)
@@ -355,8 +369,10 @@ class Recorder:
                                      weather=info.get('WeatherGraphics', ''),
                                      server=info.get('ServerName', ''), label=self.args.label,
                                      feed='udp-capture' if self.capture else 'acsm-race-control', steer_unit='byte',
+                                     opened_unix=time.time(),
                                      **session_time(info, self.args.server_dir))
         self.key, self.connected = key, {}
+        self.opened = (time.time(), resumed)
         self.samples = os.path.getsize(os.path.join(folder, 'samples.bin')) // RECORD.size if resumed else 0
         if self.args.dump:
             self.raw = open(os.path.join(folder, 'raw.jsonl'), 'a', encoding='utf8')
@@ -718,6 +734,19 @@ class Recorder:
             self.detail_rejected += 1
             log.warning('detail upload from %s rejected: %s', ip, e)
             return 400
+        how = self.match_detail(ip, header)
+        if how is None:
+            self.detail_rejected += 1
+            if self.detail_rejected <= 20 or self.detail_rejected % 100 == 0:
+                log.warning('detail upload for car %s from %s rejected: that slot is not connected from there '
+                            '(game clients: %s)', header.get('car'), ip,
+                            sorted('%s=%s' % (c, a[0]) for a, c in self.addr_car.items()))
+            return 403
+        return self.store_detail(ip, header, how, body)
+
+    def match_detail(self, ip, header):
+        """How an upload is known to come from the driver of its car on this server ('address', 'remembered',
+        'position'), or None."""
         car = header.get('car')
         how = 'address' if any(c == car and a[0] == ip for a, c in self.addr_car.items()) else None
         if how is None and car in self.upload_ip.get(ip, ()) and car in self.addr_car.values():
@@ -730,12 +759,10 @@ class Recorder:
             if near and min(near) <= 2.0:
                 how = 'position'
                 self.upload_ip[ip].add(car)
-        if how is None:
-            self.detail_rejected += 1
-            if self.detail_rejected <= 20 or self.detail_rejected % 100 == 0:
-                log.warning('detail upload for car %s from %s rejected: that slot is not connected from there '
-                            '(game clients: %s)', car, ip, sorted('%s=%s' % (c, a[0]) for a, c in self.addr_car.items()))
-            return 403
+        return how
+
+    def store_detail(self, ip, header, how, body):
+        car = header.get('car')
         if self.detail_paths[how] == 0:
             log.info('first detail upload for car %s from %s accepted (matched by %s)', car, ip, how)
         self.detail_paths[how] += 1

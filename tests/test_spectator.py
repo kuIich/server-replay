@@ -79,6 +79,103 @@ def test_filter():
     print('booking: a server with no track loaded gets no recording')
 
 
+def test_double_start():
+    """6 Dec 2026: ACSM announced a race twice within a second, first with a start two minutes ahead. The
+    first journal is dropped, and the mirror follows the journal opened last, whatever the names say."""
+    import recorder
+    tmp = tempfile.mkdtemp()
+    try:
+        server = os.path.join(tmp, 'server')
+        os.makedirs(os.path.join(server, 'assetto', 'cfg'))
+        open(os.path.join(server, 'assetto', 'cfg', 'entry_list.ini'), 'w').close()
+        rec = recorder.Recorder(types.SimpleNamespace(server_dir=server, journals=tmp, label='RAC1', dump=False,
+                                                     publish=None))
+        info = dict(Track='goodwood_circuit', TrackConfig='dry', Type=3, Name='Race')
+        ahead = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 119))   # lights out "in 2 min"
+        rec.open_session(info, ahead, None)
+        first = rec.journal.folder
+        rec.journal.sample(time.time(), 1, (1.0, 0.0, 0.0), (0, 0, 0), (0, 0, 0), 3000, 3)
+        rec.samples = 1
+        now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        rec.open_session(info, now, None)                                # the real start, a moment later
+        assert not os.path.isdir(first), 'the superseded journal is gone'
+        assert os.path.basename(rec.journal.folder).startswith(now[:10].replace('-', '')), rec.journal.folder
+        real = rec.journal.folder
+        rec.journal.sample(time.time(), 1, (1.0, 0.0, 0.0), (0, 0, 0), (0, 0, 0), 3000, 3)
+        rec.samples = 1
+        # a session announced again soon after with a start that is not ahead is a new one (a restart)
+        rec.open_session(info, '2026-12-06T19:10:00Z', None)
+        assert os.path.isdir(real) and 'finished_unix' in mirror.read_meta(real)
+        real = rec.journal.folder
+        rec.journal.sample(time.time(), 1, (1.0, 0.0, 0.0), (0, 0, 0), (0, 0, 0), 3000, 3)
+        rec.samples = 1
+        # a session that has run longer than that is a new session and is finished as before
+        rec.opened = (time.time() - 60, False)
+        rec.open_session(dict(info, Type=1, Name='Practice'), '2026-12-06T19:40:00Z', None)
+        assert os.path.isdir(real) and 'finished_unix' in mirror.read_meta(real)
+        rec.close_session(finished=False)
+
+        # the mirror: a finished journal whose name sorts last no longer hides the one being written
+        base = os.path.join(tmp, 'mirror')
+        def journal_at(name, opened, finished):
+            j = journal.JournalWriter(os.path.join(base, name), 't', '', [], start_unix=opened, opened_unix=opened)
+            if finished:
+                j.meta['finished_unix'] = opened + 1
+                j.write_session()
+            j.close()
+        now = time.time()
+        journal_at('20261206-190522_t_RACE', now - 10, True)              # opened first, named later
+        journal_at('20261206-190323_t_RACE', now - 9, False)
+        args = types.SimpleNamespace(live=base, journal=None, delay=0.0, label='T', info_url=None, port=0, http_port=0,
+                                     bind='127.0.0.1', max_viewers=4, start_at=0.0, session_as=None)
+        m = mirror.Mirror(args)
+        m.scan()
+        assert m.journal is not None and m.journal.folder.endswith('190323_t_RACE'), m.journal
+        m.journal.close()
+        journal_at('20261206-193444_t_RACE', now - 1, True)                # the newest opened has ended: nothing
+        m2 = mirror.Mirror(args)
+        m2.scan()
+        assert m2.journal is None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print('double start: the superseded journal is dropped; the mirror follows the journal opened last')
+
+
+def test_upload_routing():
+    """An upload sent to another server's address is stored with the server its driver is on."""
+    try:
+        import spectator
+    except ImportError as e:
+        print('upload routing: skipped (%s; the spectator runs on Linux)' % e)
+        return
+    import detail
+    tmp = tempfile.mkdtemp()
+    try:
+        recs = {}
+        servers = []
+        for label in ('RAC1', 'RAC6'):
+            r = spectator.Recorder(types.SimpleNamespace(server_dir=None))
+            r.detail_redirected = {}
+            r.journal = types.SimpleNamespace(folder=os.path.join(tmp, label))
+            os.makedirs(r.journal.folder)
+            s = types.SimpleNamespace(label=label, recorder=r)
+            r.server = s
+            servers.append(s)
+            recs[label] = r
+        for s in servers:
+            s.siblings = lambda s=s: [x for x in servers if x is not s]
+        recs['RAC1'].addr_car[('81.2.3.4', 5000)] = 4          # the driver of car 4 is on RAC1
+        body = detail.encode_upload(1, 4, 0, [])
+        assert recs['RAC6'].accept_detail('81.2.3.4', body) == 204                 # sent to RAC6's address
+        assert os.listdir(os.path.join(tmp, 'RAC1')) and not os.listdir(os.path.join(tmp, 'RAC6'))
+        assert recs['RAC1'].detail_ok == 1 and recs['RAC6'].detail_rejected == 0
+        assert recs['RAC6'].accept_detail('9.9.9.9', body) == 403                  # nobody's: refused
+        assert recs['RAC1'].accept_detail('81.2.3.4', body) == 204                 # the right address still works
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print('upload routing: an upload to the wrong server is stored with its driver\'s server')
+
+
 def frame(opcode, payload, fin=True):
     head = bytes([(0x80 if fin else 0) | opcode])
     n = len(payload)
@@ -516,6 +613,8 @@ def main():
     asyncio.run(check_miniws())
     test_discovery()
     test_page()
+    test_double_start()
+    test_upload_routing()
     asyncio.run(check_mirror())
     asyncio.run(check_direct())
     print('ok')
