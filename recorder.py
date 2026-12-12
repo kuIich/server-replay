@@ -315,11 +315,17 @@ class Recorder:
         server_dir = getattr(args, 'server_dir', None)
         self.log_tail = acsm_log.LogTail(os.path.join(server_dir, 'assetto', 'logs', 'session')) if server_dir else None
         self.log_last = {}                          # (type, car) -> fields last written, for damage and tyres
+        self.early_log = []                         # log events already read during a possible double start
         self.log_events = collections.Counter()     # written since the last stats line, by type
         self.live_lock = None                       # one live window (GET /live) is built at a time
         self.live_served = 0
 
     # ---- journal lifecycle -------------------------------------------------------------------
+    def can_be_superseded(self):
+        return (self.journal is not None and self.opened is not None and not self.opened[1]
+                and time.time() - self.opened[0] < SUPERSEDED_S
+                and float(self.journal.meta.get('start_unix') or 0) > self.opened[0] + 5)
+
     def open_session(self, info, start_time, drivers):
         track, layout = info.get('Track', ''), info.get('TrackConfig', '')
         if not track:
@@ -343,15 +349,14 @@ class Recorder:
                 self.sync_drivers(drivers)
             return
         carried = [self.known[c] for c in self.connected if c in self.known]   # still driving in the next session
-        if (self.journal is not None and key[:3] == self.key[:3] and self.opened and not self.opened[1]
-                and time.time() - self.opened[0] < SUPERSEDED_S
-                and float(self.journal.meta.get('start_unix') or 0) > self.opened[0] + 5):
+        if self.can_be_superseded() and key[:3] == self.key[:3]:
             # ACSM announced this session twice within moments: at a race start first with a start a couple of
             # minutes ahead (the journal's start lies after its opening), then with the real one. The first
             # journal is dropped, not finished: kept, it was a recording of a second or less, and its folder
             # (named after the later start) hid the real race from the mirror on 6 Dec 2026.
             j = self.journal
-            self.close_session(finished=False)
+            # Leave unread lines for the replacement. Housekeeping may already have read some.
+            self.close_session(finished=False, dropping=True)
             shutil.rmtree(j.folder, ignore_errors=True)
             log.info('%s announced again with another start within %d s: dropped %s', name, SUPERSEDED_S, j.folder)
         else:
@@ -398,12 +403,16 @@ class Recorder:
                 self.connect(time.time(), info)
         else:
             self.sync_drivers(drivers)
+        for t, kind, car, fields in self.early_log:
+            self.journal.event(t, kind, car, **fields)
         self.journal.flush()
 
-    def close_session(self, finished):
-        self.read_log()                 # what the log has of this session so far belongs in this journal
+    def close_session(self, finished, *, dropping=False):
+        if not dropping:
+            self.read_log()
+            self.early_log.clear()
+            self.log_last.clear()
         j, self.journal = self.journal, None
-        self.log_last = {}
         if j is None:
             return
         if finished:
@@ -571,6 +580,9 @@ class Recorder:
         except Exception as e:
             log.warning('session log unreadable: %s: %s', type(e).__name__, e)
             return
+        provisional = self.can_be_superseded()
+        if not provisional:
+            self.early_log.clear()
         for line in lines:
             e = acsm_log.parse(line)
             if e is None or self.journal is None:
@@ -588,6 +600,8 @@ class Recorder:
                 self.log_last[key] = value
             t, kind, car = e.pop('t'), e.pop('type'), e.pop('car')
             self.journal.event(t, kind, car, **e)
+            if provisional:
+                self.early_log.append((t, kind, car, e))
             self.log_events[kind] += 1
 
     # ---- laps --------------------------------------------------------------------------------
@@ -738,11 +752,15 @@ class Recorder:
         if how is None:
             self.detail_rejected += 1
             if self.detail_rejected <= 20 or self.detail_rejected % 100 == 0:
-                log.warning('detail upload for car %s from %s rejected: that slot is not connected from there '
-                            '(game clients: %s)', header.get('car'), ip,
-                            sorted('%s=%s' % (c, a[0]) for a, c in self.addr_car.items()))
+                log.warning('detail upload for car %s from %s rejected: no match (checked slots by server: %s)',
+                            header.get('car'), ip,
+                            {getattr(r.args, 'label', '?'): sorted(set(r.addr_car.values()))
+                             for r in self.detail_recorders()})
             return 403
         return self.store_detail(ip, header, how, body)
+
+    def detail_recorders(self):
+        yield self
 
     def match_detail(self, ip, header):
         """How an upload is known to come from the driver of its car on this server ('address', 'remembered',
@@ -885,6 +903,12 @@ class Recorder:
         log.info('capturing car updates on %s, UDP port %d', self.args.capture, self.udp_port)
 
     # ---- main loop ---------------------------------------------------------------------------
+    def log_detail_stats(self):
+        if self.detail_ok or self.detail_rejected:
+            log.info('detail uploads in 5 min: %d stored, %d rejected (matched so far: %s)', self.detail_ok,
+                     self.detail_rejected, dict(self.detail_paths))
+            self.detail_ok = self.detail_rejected = 0
+
     async def housekeeping(self):
         while True:
             await asyncio.sleep(3)
@@ -901,14 +925,11 @@ class Recorder:
                 if held:
                     self.dropped_unmatched += len(held)
                     self.unmatched += len(held)
-            if now - self.stats_t >= 300 and (self.detail_ok or self.detail_rejected):
-                log.info('detail uploads in 5 min: %d stored, %d rejected (matched so far: %s)', self.detail_ok,
-                         self.detail_rejected, dict(self.detail_paths))
-                self.detail_ok = self.detail_rejected = 0
             if now - self.stats_t >= 300 and self.log_events:
                 log.info('session log events in 5 min: %s', dict(self.log_events))
                 self.log_events.clear()
             if now - self.stats_t >= 300:
+                self.log_detail_stats()
                 if self.unmatched:
                     log.warning('%d car updates from clients whose car is not known yet were dropped', self.unmatched)
                     self.unmatched = 0

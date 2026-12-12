@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import types
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import journal  # noqa: E402
@@ -94,24 +95,40 @@ def test_double_start():
         ahead = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 119))   # lights out "in 2 min"
         rec.open_session(info, ahead, None)
         first = rec.journal.folder
+        logs = os.path.join(server, 'assetto', 'logs', 'session')
+        os.makedirs(logs)
+        path = os.path.join(logs, 'output_2026-12-06_19-03-22.log')
+        with open(path, 'w') as f:
+            f.write('time="2026-12-06T19:03:22Z" level=info msg="Car: 1 reported pit status change: true"\n')
+        rec.read_log()  # a housekeeping tick between the announcements
+        with open(path, 'a') as f:
+            f.write('time="2026-12-06T19:03:23Z" level=info msg="Car: 1 reported pit status change: false"\n')
         rec.journal.sample(time.time(), 1, (1.0, 0.0, 0.0), (0, 0, 0), (0, 0, 0), 3000, 3)
         rec.samples = 1
         now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-        rec.open_session(info, now, None)                                # the real start, a moment later
+        with patch.object(time, 'time', return_value=rec.opened[0] + 14.999):
+            rec.open_session(info, now, None)                            # still inside the drop window
         assert not os.path.isdir(first), 'the superseded journal is gone'
         assert os.path.basename(rec.journal.folder).startswith(now[:10].replace('-', '')), rec.journal.folder
         real = rec.journal.folder
+        rec.read_log()
+        rec.journal.flush()
+        with open(os.path.join(real, 'events.jsonl'), encoding='utf8') as f:
+            events = [json.loads(line) for line in f]
+        assert [e['in_pit'] for e in events if e['type'] == 'pit'] == [True, False], events
+        rec.log_tail.close()
         rec.journal.sample(time.time(), 1, (1.0, 0.0, 0.0), (0, 0, 0), (0, 0, 0), 3000, 3)
         rec.samples = 1
         # a session announced again soon after with a start that is not ahead is a new one (a restart)
-        rec.open_session(info, '2026-12-06T19:10:00Z', None)
+        rec.open_session(info, ahead, None)
         assert os.path.isdir(real) and 'finished_unix' in mirror.read_meta(real)
         real = rec.journal.folder
         rec.journal.sample(time.time(), 1, (1.0, 0.0, 0.0), (0, 0, 0), (0, 0, 0), 3000, 3)
         rec.samples = 1
-        # a session that has run longer than that is a new session and is finished as before
-        rec.opened = (time.time() - 60, False)
-        rec.open_session(dict(info, Type=1, Name='Practice'), '2026-12-06T19:40:00Z', None)
+        # Same race, still a future start. Only the 15-second cutoff prevents a drop.
+        assert rec.journal.meta['start_unix'] > rec.opened[0] + 5
+        with patch.object(time, 'time', return_value=rec.opened[0] + 15):
+            rec.open_session(info, now, None)
         assert os.path.isdir(real) and 'finished_unix' in mirror.read_meta(real)
         rec.close_session(finished=False)
 
@@ -154,8 +171,7 @@ def test_upload_routing():
         recs = {}
         servers = []
         for label in ('RAC1', 'RAC6'):
-            r = spectator.Recorder(types.SimpleNamespace(server_dir=None))
-            r.detail_redirected = {}
+            r = spectator.Recorder(types.SimpleNamespace(server_dir=None, label=label))
             r.journal = types.SimpleNamespace(folder=os.path.join(tmp, label))
             os.makedirs(r.journal.folder)
             s = types.SimpleNamespace(label=label, recorder=r)
@@ -166,10 +182,24 @@ def test_upload_routing():
             s.siblings = lambda s=s: [x for x in servers if x is not s]
         recs['RAC1'].addr_car[('81.2.3.4', 5000)] = 4          # the driver of car 4 is on RAC1
         body = detail.encode_upload(1, 4, 0, [])
-        assert recs['RAC6'].accept_detail('81.2.3.4', body) == 204                 # sent to RAC6's address
+        source = recs['RAC6']
+        with patch.object(spectator.log, 'warning') as warning:
+            assert source.accept_detail('81.2.3.4', body) == 204
+            assert source.accept_detail('81.2.3.4', body) == 204
+            assert warning.call_count == 1
+            recs['RAC1'].opened = (time.time(), False)  # another event on the destination
+            assert source.accept_detail('81.2.3.4', body) == 204
+            assert warning.call_count == 2
         assert os.listdir(os.path.join(tmp, 'RAC1')) and not os.listdir(os.path.join(tmp, 'RAC6'))
-        assert recs['RAC1'].detail_ok == 1 and recs['RAC6'].detail_rejected == 0
-        assert recs['RAC6'].accept_detail('9.9.9.9', body) == 403                  # nobody's: refused
+        assert recs['RAC1'].detail_ok == 3 and source.detail_rejected == 0
+        with patch.object(spectator.log, 'info') as stats:
+            source.log_detail_stats()
+            source.log_detail_stats()
+            assert stats.call_count == 1 and stats.call_args.args[-1] == {'RAC1': 3}
+        assert source.detail_redirected == {'RAC1': 3}
+        with patch.object(spectator.recorder_mod.log, 'warning') as rejected:
+            assert source.accept_detail('9.9.9.9', body) == 403
+            assert rejected.call_args.args[-1] == {'RAC6': [], 'RAC1': [4]}
         assert recs['RAC1'].accept_detail('81.2.3.4', body) == 204                 # the right address still works
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -283,6 +313,10 @@ def test_page():
         async def ask(path):
             return await sp.respond('GET', path, {}, b'', 'h.example')
         assert 'Watch a race' in asyncio.run(ask('/'))[2].decode()                  # the status page stays
+        s.recorder = spectator.Recorder(types.SimpleNamespace(server_dir=None, label=s.label))
+        s.recorder.detail_redirected['RAC1'] = 3
+        assert 'to RAC1 (3)' in asyncio.run(ask('/'))[2].decode()
+        assert json.loads(asyncio.run(ask('/status.json'))[2])['servers'][0]['detail_redirected'] == {'RAC1': 3}
         assert 'class="card' in asyncio.run(ask('/servers'))[2].decode()
         assert json.loads(asyncio.run(ask('/servers/status.json'))[2])['servers'][0]['card']
         got = asyncio.run(ask('/servers/car/car_b/two.jpg'))

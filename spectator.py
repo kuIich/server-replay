@@ -30,8 +30,8 @@ options win. Working files: data/ next to this file.
 import argparse
 import asyncio
 import base64
+import collections
 import configparser
-import fcntl
 import glob
 import hashlib
 import hmac
@@ -210,38 +210,56 @@ class Recorder(recorder_mod.Recorder):
     """The recorder, with the choice of what is kept made here."""
     server = None
 
+    def __init__(self, args):
+        super().__init__(args)
+        self.detail_redirected = collections.Counter()
+        self.redirects_since_stats = collections.Counter()
+        self.warned_session = {}
+
     def journal_class(self, *args, **kw):
         return DirectJournal(self.server, *args, **kw)
+
+    def detail_recorders(self):
+        yield self
+        for other in self.server.siblings():
+            if other.recorder is not None and other.recorder is not self:
+                yield other.recorder
 
     def match_detail(self, ip, header):
         """An upload addressed to this server, or, when its driver is not here, to the server of this
         installation where that driver is. The address is set per event in ACSM (the event's CSP extra
         options, UPLOAD_URL), and an event made from another server's copy keeps that server's address: on
         6 Dec 2026 a whole race on RAC1 uploaded to RAC6 and all of it was refused."""
-        self.detail_target = self
-        how = super().match_detail(ip, header)
-        if how is not None:
-            return how
-        for other in self.server.siblings():
-            rec = other.recorder
-            if rec is None or rec is self:
-                continue
+        for rec in self.detail_recorders():
             how = recorder_mod.Recorder.match_detail(rec, ip, header)
             if how is not None:
                 self.detail_target = rec
-                if not self.detail_redirected.get(other.label):
-                    log.warning('%s: detail uploads for car %s come to this server\'s address but the driver is on '
-                                '%s: stored there (the event\'s UPLOAD_URL names the wrong server)', self.server.label,
-                                header.get('car'), other.label)
-                self.detail_redirected[other.label] = self.detail_redirected.get(other.label, 0) + 1
                 return how
+        self.detail_target = self
         return None
 
     def store_detail(self, ip, header, how, body):
         target = getattr(self, 'detail_target', self)
         if target is self:
             return super().store_detail(ip, header, how, body)
-        return recorder_mod.Recorder.store_detail(target, ip, header, how, body)
+        status = recorder_mod.Recorder.store_detail(target, ip, header, how, body)
+        if target.journal is not None and status == 204:
+            label = target.server.label
+            session = (target.journal.folder, target.opened)
+            if self.warned_session.get(label) != session:
+                log.warning('%s: rerouted detail for car %s to %s. Check the event UPLOAD_URL.',
+                            self.server.label, header.get('car'), label)
+                self.warned_session[label] = session
+            self.detail_redirected[label] += 1
+            self.redirects_since_stats[label] += 1
+        return status
+
+    def log_detail_stats(self):
+        super().log_detail_stats()
+        if self.redirects_since_stats:
+            log.info('%s: detail uploads rerouted in 5 min by destination: %s',
+                     self.server.label, dict(self.redirects_since_stats))
+            self.redirects_since_stats.clear()
 
     def session_recorded(self, j):
         s = self.server.settings
@@ -364,7 +382,6 @@ class Server:
             server_dir=self.dir, label=self.label, journals=self.opts.journals, dump=False,
             detail_port=self.detail_port or None, capture=self.opts.interface, publish=self.opts.on_recorded))
         rec.server = self
-        rec.detail_redirected = {}
         rec.start_capture(asyncio.get_running_loop())          # PermissionError: not root
         self.recorder = rec
         if self.detail_port:
@@ -712,6 +729,7 @@ class Spectator:
                 live=live, track=meta.get('track') if live else None, layout=meta.get('layout') if live else None,
                 session=meta.get('session') if live else None, drivers=len(m.drivers) if live else 0,
                 viewers=len(m.viewers) if m is not None else 0,
+                detail_redirected=dict(s.recorder.detail_redirected) if s.recorder else {},
                 join='acmanager://race/online/join?ip=%s&httpPort=%d' % (host, s.mirror_http)))
             out[-1].update(event=s.event(), card=self.card(s, out[-1], host))
         return dict(version=VERSION, delay_s=self.opts.delay, servers=out)
@@ -864,7 +882,10 @@ setInterval(tick,15000);
 
     def page(self, host):
         rows = []
+        redirects = []
         for s in self.status(host)['servers']:
+            for target, count in s['detail_redirected'].items():
+                redirects.append('%s to %s (%d)' % (html.escape(s['label']), html.escape(target), count))
             if not s['spectate']:
                 continue
             link = '<a href="%s">Watch in Content Manager</a>' % html.escape(s['join'], quote=True) \
@@ -872,6 +893,8 @@ setInterval(tick,15000);
             rows.append('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' % (html.escape(s['name']), self.now_text(s), link))
         table = ('<div class="scroll"><table><tr><th>Server</th><th>Now</th><th></th></tr>%s</table></div>'
                  % ''.join(rows)) if rows else '<p>Watching is switched off for every server.</p>'
+        if redirects:
+            table += '<p>Detail uploads rerouted since recorder startup: %s</p>' % ', '.join(redirects)
         return self.head('Watch a race') + (
             '<p>Watch a running session in your own game%s, without taking a place on the '
             'race server. You need Assetto Corsa with Content Manager, and the track and cars of the session. Your '
@@ -1030,6 +1053,8 @@ async def amain(o):
 
 
 def main():
+    import fcntl
+
     o = options()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s', datefmt='%H:%M:%S')
     if not o.acsm or not server_dirs(o.acsm):

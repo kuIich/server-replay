@@ -75,13 +75,13 @@ P_LAP, P_SESSION, P_RACE_OVER, P_DISCONNECTED, P_UDP_HELLO, P_SESSION_REQ = 0x49
 P_TYRES, P_WELCOME, P_RACE_START, P_SPLIT, P_CONNECTED, P_DRIVER_INFO = 0x50, 0x51, 0x57, 0x58, 0x5A, 0x5B
 P_AUTH_FAILED, P_BOP, P_WEATHER, P_LOBBY, P_PONG, P_PING = 0x6F, 0x70, 0x78, 0xC8, 0xF8, 0xF9
 PROTOCOL_VERSION = 202
+SCAN_LAST = 8              # journals (by name) the live mirror considers when it looks for the newest
 
 # The viewer's own car passes through the race cars: a CSP online script, handed to the game in the welcome
 # message's extra options and fetched from the mirror's HTTP port, switches its collisions off. Car 0 is the
 # local car in an online game. The same call AssettoServer's client script and its FastTravel plugin make.
 # CSP runs a server's scripts only when the track name carries a minimum CSP version (track_options), and the
 # section header must be written as [SCRIPT_...] (CSP numbers it; a name of our own was not run, 16 Nov 2026).
-SCAN_LAST = 8              # journals (by name) the live mirror considers when it looks for the newest
 SCRIPTS_MIN_CSP = 2144
 VIEWER_SCRIPT_PATH = '/rac-mirror-viewer.lua'
 VIEWER_SCRIPT = """-- RAC mirror: the viewer's own car stays visible but passes through every other car.
