@@ -119,7 +119,8 @@ def test_double_start():
         rec.log_tail.close()
         rec.journal.sample(time.time(), 1, (1.0, 0.0, 0.0), (0, 0, 0), (0, 0, 0), 3000, 3)
         rec.samples = 1
-        # a session announced again soon after with a start that is not ahead is a new one (a restart)
+        # announced again soon after, but the open journal's start was not ahead: a new session (a restart), and
+        # the open journal is finished, not dropped
         rec.open_session(info, ahead, None)
         assert os.path.isdir(real) and 'finished_unix' in mirror.read_meta(real)
         real = rec.journal.folder
@@ -199,7 +200,7 @@ def test_upload_routing():
         assert source.detail_redirected == {'RAC1': 3}
         with patch.object(spectator.recorder_mod.log, 'warning') as rejected:
             assert source.accept_detail('9.9.9.9', body) == 403
-            assert rejected.call_args.args[-1] == {'RAC6': [], 'RAC1': [4]}
+            assert rejected.call_args.args[-1] == {'RAC6': [], 'RAC1': ['4=81.2.3.4']}
         assert recs['RAC1'].accept_detail('81.2.3.4', body) == 204                 # the right address still works
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -293,7 +294,7 @@ def test_page():
         import configparser
         opts = types.SimpleNamespace(acsm=tmp, ini=configparser.ConfigParser(), port_base=9700, journals=tmp,
                                      data=tmp, admin_password='x', public_host=None, delay=0.0, page_title='T & T',
-                                     content=None, servers_page=True)
+                                     content=None, servers_page=True, on_recorded=None, keep_days=0, keep_hours=3)
         sp = spectator.Spectator(opts)
         s = spectator.Server(0, d, opts, None)
         sp.servers.append(s)
@@ -315,8 +316,10 @@ def test_page():
         assert 'Watch a race' in asyncio.run(ask('/'))[2].decode()                  # the status page stays
         s.recorder = spectator.Recorder(types.SimpleNamespace(server_dir=None, label=s.label))
         s.recorder.detail_redirected['RAC1'] = 3
-        assert 'to RAC1 (3)' in asyncio.run(ask('/'))[2].decode()
-        assert json.loads(asyncio.run(ask('/status.json'))[2])['servers'][0]['detail_redirected'] == {'RAC1': 3}
+        assert 'to RAC1 (3)' in sp.admin_page('h.example')                       # on the settings page only
+        assert 'RAC1 (3)' not in asyncio.run(ask('/'))[2].decode()
+        for p in ('/status.json', '/servers/status.json'):
+            assert 'detail_redirected' not in json.loads(asyncio.run(ask(p))[2])['servers'][0], p
         assert 'class="card' in asyncio.run(ask('/servers'))[2].decode()
         assert json.loads(asyncio.run(ask('/servers/status.json'))[2])['servers'][0]['card']
         got = asyncio.run(ask('/servers/car/car_b/two.jpg'))

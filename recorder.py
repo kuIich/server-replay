@@ -752,9 +752,9 @@ class Recorder:
         if how is None:
             self.detail_rejected += 1
             if self.detail_rejected <= 20 or self.detail_rejected % 100 == 0:
-                log.warning('detail upload for car %s from %s rejected: no match (checked slots by server: %s)',
-                            header.get('car'), ip,
-                            {getattr(r.args, 'label', '?'): sorted(set(r.addr_car.values()))
+                log.warning('detail upload for car %s from %s rejected: no match (game clients by server, '
+                            'car=address: %s)', header.get('car'), ip,
+                            {getattr(r.args, 'label', '?'): sorted(set('%s=%s' % (c, a[0]) for a, c in r.addr_car.items()))
                              for r in self.detail_recorders()})
             return 403
         return self.store_detail(ip, header, how, body)

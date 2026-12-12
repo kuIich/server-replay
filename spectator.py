@@ -729,7 +729,6 @@ class Spectator:
                 live=live, track=meta.get('track') if live else None, layout=meta.get('layout') if live else None,
                 session=meta.get('session') if live else None, drivers=len(m.drivers) if live else 0,
                 viewers=len(m.viewers) if m is not None else 0,
-                detail_redirected=dict(s.recorder.detail_redirected) if s.recorder else {},
                 join='acmanager://race/online/join?ip=%s&httpPort=%d' % (host, s.mirror_http)))
             out[-1].update(event=s.event(), card=self.card(s, out[-1], host))
         return dict(version=VERSION, delay_s=self.opts.delay, servers=out)
@@ -882,10 +881,7 @@ setInterval(tick,15000);
 
     def page(self, host):
         rows = []
-        redirects = []
         for s in self.status(host)['servers']:
-            for target, count in s['detail_redirected'].items():
-                redirects.append('%s to %s (%d)' % (html.escape(s['label']), html.escape(target), count))
             if not s['spectate']:
                 continue
             link = '<a href="%s">Watch in Content Manager</a>' % html.escape(s['join'], quote=True) \
@@ -893,8 +889,6 @@ setInterval(tick,15000);
             rows.append('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' % (html.escape(s['name']), self.now_text(s), link))
         table = ('<div class="scroll"><table><tr><th>Server</th><th>Now</th><th></th></tr>%s</table></div>'
                  % ''.join(rows)) if rows else '<p>Watching is switched off for every server.</p>'
-        if redirects:
-            table += '<p>Detail uploads rerouted since recorder startup: %s</p>' % ', '.join(redirects)
         return self.head('Watch a race') + (
             '<p>Watch a running session in your own game%s, without taking a place on the '
             'race server. You need Assetto Corsa with Content Manager, and the track and cars of the session. Your '
@@ -974,6 +968,12 @@ setInterval(tick,15000);
         hook = ('each is handed to <code>%s</code>' % html.escape(self.opts.on_recorded)) if self.opts.on_recorded \
             else 'they stay in <code>%s</code>' % html.escape(self.opts.journals)
         keep = 'for %g days' % self.opts.keep_days if self.opts.keep_days else 'until something else removes them'
+        # Admin only, not on the public pages: uploads that came to one server's address for a driver on another
+        # (the event's UPLOAD_URL names the wrong server).
+        redirects = ['%s to %s (%d)' % (html.escape(s.label), html.escape(target), count)
+                     for s in self.servers if s.recorder for target, count in s.recorder.detail_redirected.items()]
+        rerouted = ('<p class="dim">Detail uploads rerouted since the recorder started: %s. Check the UPLOAD_URL '
+                    'of those events.</p>' % ', '.join(redirects)) if redirects else ''
         return self.head('Spectator settings') + (
             '<form method="post" action="/admin"><input type="hidden" name="token" value="%s">'
             '<div class="scroll"><table><tr><th>Server</th><th>Watching</th><th>Recording</th>'
@@ -992,10 +992,10 @@ setInterval(tick,15000);
             'A change counts for the sessions that end after it. Other recordings are only working files for the '
             'mirror and go %g hours after their session.</p>'
             '<p class="dim">A server with neither ticked is left alone entirely. Settings are saved in '
-            '<code>%s</code> and survive a restart.</p><p><small>RAC spectator %s</small></p></html>' % (
+            '<code>%s</code> and survive a restart.</p>%s<p><small>RAC spectator %s</small></p></html>' % (
                 self.token, ''.join(rows), MAX_DELAY_S, self.opts.delay,
                 ' checked' if self.opts.servers_page else '', hook, keep, self.opts.keep_hours,
-                html.escape(self.settings_path), html.escape(VERSION)))
+                html.escape(self.settings_path), rerouted, html.escape(VERSION)))
 
 
 def options():
