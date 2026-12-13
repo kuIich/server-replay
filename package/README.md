@@ -30,6 +30,50 @@ Needs Python 3.8 or newer (no extra packages) or Docker. Viewers need Content Ma
    Content Manager" link for each one with a session. The link is
    `acmanager://race/online/join?ip=<your host>&httpPort=9780` (9781 for server 2, and so on).
 
+## Remote spectator hosting
+
+By default the race machine hosts every mirror. To move the game and Content Manager listeners to a second
+machine, unpack this same version on both. The race machine keeps the recorder, status and admin pages,
+replay hooks and delay settings. The second machine needs Python and the package. It can run as an
+unprivileged user without ACSM. Use the same `port_base` on both.
+
+1. Generate a shared token once with `python3 -c "import secrets; print(secrets.token_hex(32))"`.
+   Put the same value in both files below. Restrict read access to the service users.
+2. Give the relay a TLS certificate valid for its hostname and create `relay.ini` beside `relay.py`.
+
+   ```ini
+   [relay]
+   bind = 0.0.0.0
+   port = 9899
+   port_base = 9700
+   cert = /etc/rac/fullchain.pem
+   key = /etc/rac/privkey.pem
+   token = <generated token>
+   ```
+
+3. Start `python3 relay.py --config relay.ini` in that directory. Allow the race host to reach TCP 9899.
+   Forward the spectator ports to the relay, e.g. TCP and UDP 9700 and TCP 9780 for the first mirror.
+   Keep the status page on the race host. On a shared machine, use a free set of spectator ports.
+4. Add this section to the race machine's `spectator.ini` and restart the spectator service between sessions.
+
+   ```ini
+   [relay]
+   enabled = true
+   host = watch.example.org
+   port = 9899
+   token = <generated token>
+   ```
+
+   The host must match the certificate. For a private CA add `ca_file = /path/to/ca.pem`.
+   Add `public_host` inside `[relay]` if viewers reach the relay at a different address.
+5. Check `/status.json` on the race host. The **Spectate** links point to the relay after it acknowledges
+   the session. **Join** still goes to the race host. Set `enabled = false` and restart to return to local hosting.
+
+Each enabled mirror opens one outbound TLS connection. The publisher sends session state and events, then
+streams one copy of position data while viewers are connected. Viewer counts can take a second to update.
+On a connection loss the relay closes that mirror and viewers rejoin after automatic reconnection.
+Recordings continue on the race host. A session change also requires viewers to rejoin.
+
 ## The servers page
 
 `http://<your host>:9799/servers` is a page to show people: a card for every server with two buttons,

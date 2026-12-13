@@ -363,6 +363,8 @@ class Mirror:
         self.direct = bool(getattr(args, 'direct', False))
         self.journal_key = None
         self.viewers = []
+        self.sample_sink = None
+        self.remote_viewers = 0
         self.udp = None
         self.boot = time.monotonic()
         self.journal = None
@@ -863,6 +865,8 @@ class Mirror:
         while samples and samples[0][0][0] <= now:
             r, measured = samples.popleft()
             slot = r[2]
+            if self.sample_sink is not None:
+                self.sample_sink(r, measured)
             if not ready or slot >= self.count:
                 continue
             (_t, _ts, _car, gear, steer, gas, rpm, wheel_angle, _r, status, px, py, pz, rx, ry, rz, vx, vy, vz,
@@ -887,7 +891,7 @@ class Mirror:
 
     async def pump(self):
         while True:
-            await asyncio.sleep(0.004 if self.viewers else 0.25)    # idle: only watch for a session
+            await asyncio.sleep(0.004 if self.viewers or self.remote_viewers else 0.25)
             try:
                 self.tick()
             except Exception:
@@ -958,8 +962,16 @@ async def listen(mirror):
     args = mirror.args
     loop = asyncio.get_running_loop()
     await loop.create_datagram_endpoint(lambda: UdpSide(mirror), local_addr=(args.bind, args.port))
-    tcp = await asyncio.start_server(mirror.on_tcp, args.bind, args.port)
-    http = await asyncio.start_server(mirror.on_http, args.bind, args.http_port)
+    try:
+        tcp = await asyncio.start_server(mirror.on_tcp, args.bind, args.port)
+        try:
+            http = await asyncio.start_server(mirror.on_http, args.bind, args.http_port)
+        except BaseException:
+            tcp.close()
+            raise
+    except BaseException:
+        mirror.udp.close()
+        raise
     return tcp, http
 
 

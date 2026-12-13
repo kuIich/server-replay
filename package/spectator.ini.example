@@ -37,6 +37,16 @@
 ; extra folders for Python modules, for add-ons that plug into the recorder
 ;python_path = /opt/my-replay-tool
 
+; Optional remote hosting for every mirror with Spectate enabled.
+; See README.md for the matching relay.ini on the viewer host.
+;[relay]
+;enabled = true
+;host = watch.example.org
+;port = 9899
+;token = replace-with-a-generated-shared-secret
+;public_host = watch.example.org
+;ca_file = /etc/rac/relay-ca.pem
+
 ; --- per server: a section named after its folder (see: python3 spectator.py --list) -----------------
 ;[SERVER_00]
 ; the name of its recordings folder and what on_recorded is given (default: server1, server2, ...)

@@ -24,6 +24,7 @@ drivers' games ──UDP car updates──▶ race server (ACSM)            view
 | `journal.py` | The journal format (`rac-replay-journal/1`): `session.json`, `events.jsonl`, `samples.bin`. |
 | `mirror.py` | A server the viewers' games join: plays them a journal as it is written (or a finished one). Its docstring holds what the game taught us about the protocol. |
 | `miniws.py` | A small WebSocket client, used when the `websockets` package is not installed. |
+| `relay.py` | Optional TLS publisher and remote game endpoint. See [Remote spectator hosting](package/README.md#remote-spectator-hosting). |
 | `package/` | What ships with the code: the admin's README, `install.sh` (systemd), `docker-compose.yml`, `spectator.ini.example`. |
 | `tools/build_spectator.py` | Packs the package: `dist/rac-spectator-<version>.zip`. |
 | `tests/` | `python tests/run_all.py`. Needs numpy (one recorder test reads detail uploads back with it); running the spectator does not. |

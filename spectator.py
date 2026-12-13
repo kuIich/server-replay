@@ -54,6 +54,7 @@ sys.path.insert(0, HERE)
 import journal as journal_mod  # noqa: E402
 import mirror as mirror_mod  # noqa: E402
 import recorder as recorder_mod  # noqa: E402
+import relay  # noqa: E402
 
 log = logging.getLogger('spectator')
 VERSION = 'dev'
@@ -430,15 +431,21 @@ class Server:
             return
         os.makedirs(self.journals, exist_ok=True)
         o = self.opts
-        m = mirror_mod.Mirror(types.SimpleNamespace(
+        args = types.SimpleNamespace(
             live=self.journals, journal=None, delay=o.delay, label=self.name[:40],
             info_url='http://127.0.0.1:%d/INFO' % self.http_port if self.http_port else None,
             port=self.port, http_port=self.mirror_http, bind=o.bind, max_viewers=o.max_viewers,
-            start_at=0.0, session_as=None, direct=True, flush=self.flush))
-        self.mir_servers = list(await mirror_mod.listen(m))    # OSError: a port is taken
+            start_at=0.0, session_as=None, direct=True, flush=self.flush)
+        if getattr(o, 'relay', None):
+            m = relay.Publisher(args, o.relay, self.n)
+            self.mir_tasks = [asyncio.create_task(m.connect())]
+            log.info('%s: publishing to %s', self.label, o.relay.host)
+        else:
+            m = mirror_mod.Mirror(args)
+            self.mir_servers = list(await mirror_mod.listen(m))
+            log.info('%s: mirror on, game port %d, HTTP port %d', self.label, self.port, self.mirror_http)
         self.mirror = m
-        self.mir_tasks = [asyncio.ensure_future(m.pump())]
-        log.info('%s: mirror on, game port %d, HTTP port %d', self.label, self.port, self.mirror_http)
+        self.mir_tasks.append(asyncio.create_task(m.pump()))
 
     async def stop_mirror(self):
         m, self.mirror = self.mirror, None
@@ -718,18 +725,23 @@ class Spectator:
 
     def status(self, host):
         out = []
+        target = getattr(self.opts, 'relay', None)
+        watch_host = target.public if target else host
         for s in self.servers:
             m = s.mirror
             j = m.journal if m is not None else None
-            live = bool(j is not None and m.count and not m.server_down and s.error is None)
+            error = s.error
+            if isinstance(m, relay.Publisher) and m.acknowledged != m.generation:
+                error = 'waiting for spectator relay'
+            live = bool(j is not None and m.count and not m.server_down and error is None)
             meta = j.meta if j is not None else {}
             out.append(dict(
-                key=s.key, label=s.label, name=s.name, game_port=s.port, http_port=s.mirror_http, error=s.error,
+                key=s.key, label=s.label, name=s.name, game_port=s.port, http_port=s.mirror_http, error=error,
                 spectate=s.settings['spectate'], record=s.settings['record'], sessions=s.settings['sessions'],
                 live=live, track=meta.get('track') if live else None, layout=meta.get('layout') if live else None,
                 session=meta.get('session') if live else None, drivers=len(m.drivers) if live else 0,
-                viewers=len(m.viewers) if m is not None else 0,
-                join='acmanager://race/online/join?ip=%s&httpPort=%d' % (host, s.mirror_http)))
+                viewers=m.remote_viewers if isinstance(m, relay.Publisher) else (len(m.viewers) if m else 0),
+                join='acmanager://race/online/join?ip=%s&httpPort=%d' % (watch_host, s.mirror_http)))
             out[-1].update(event=s.event(), card=self.card(s, out[-1], host))
         return dict(version=VERSION, delay_s=self.opts.delay, servers=out)
 
@@ -1023,6 +1035,7 @@ def options():
     p.add_argument('--list', action='store_true', help='show the servers found and their ports, then stop')
     o = p.parse_args()
     o.ini = ini
+    o.relay = relay.publisher_options(ini)
     o.acsm = os.path.abspath(o.acsm) if o.acsm else find_acsm(HERE)
     o.interface = o.interface or default_iface()
     o.data = os.path.abspath(o.data)

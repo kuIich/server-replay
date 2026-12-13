@@ -6,7 +6,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CODE = ['spectator.py', 'mirror.py', 'recorder.py', 'journal.py', 'acsm_log.py', 'detail.py', 'miniws.py']
+CODE = ['spectator.py', 'mirror.py', 'recorder.py', 'journal.py', 'acsm_log.py', 'detail.py', 'miniws.py', 'relay.py']
 EXTRA = ['README.md', 'install.sh', 'docker-compose.yml', 'spectator.ini.example']
 
 
